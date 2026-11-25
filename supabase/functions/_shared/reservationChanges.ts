@@ -19,6 +19,7 @@ import { fetchHolidays, fetchPricingTiers, getPricing } from './pricingGuard.ts'
 import {
   cancelMaibMiaQr,
   getMaibMiaPaymentByOrderId,
+  maibErrorDetail,
   normalizeMaibMiaPaymentStatus,
   refundMaibPayment,
 } from './maib.ts';
@@ -657,7 +658,9 @@ export async function refundPaidChanges(
         unknown
       >;
     } catch (refundError) {
-      const message = refundError instanceof Error ? refundError.message : 'Refund failed.';
+      const message = refundError instanceof Error
+        ? maibErrorDetail(refundError)
+        : 'Refund failed.';
       console.error('Change difference refund failed — left for reconcile-refunds', {
         changeId: change.id,
         bookingGroupId,

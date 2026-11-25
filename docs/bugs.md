@@ -44,6 +44,10 @@ High / Medium / Low.
 | B-35 | Saving a paid Daily repricing reports an uncollected supplement as historical income | High | Open |
 | B-36 | Finance refund reads silently swallow errors and under-report returned money | Medium | Open |
 | B-37 | Difference-link reads sent every visible reservation id in one URL (400 on a busy calendar) | High | Fixed |
+| B-54 | MAIB refund error answer (2xx, `errors`, no `ok`) recorded as a succeeded refund | High | Data repaired 2026-11-25; code fixed by ADR-121 (committed 2026-11-26) |
+| B-55 | Failed add-guests difference refunds are retried with no staff alert, age bound or ordering | Medium | Open |
+| B-56 | `maib-refund` has no `payment.status === 'refunded'` preflight | Low | Open |
+| B-57 | `plata.html` shows a 5xx error's text (MAIB's English admin message) to the guest | Low | Open |
 
 ---
 
@@ -835,3 +839,49 @@ grep for siblings.
 **Verification.** Before: in each of three concurrent pairs one run failed and the other passed 232/232; a foreign process holding the port also caused the failure. After: five concurrent pairs passed 10/10, four concurrent runs passed 4/4, and the suite passed 232/232 without `--allow-net`. With the guard removed again in a scratch copy, the new task failed on each of three single runs (`NotCapable` at `:626`, `FAILED | 222 passed | 1 failed`). A local main-module smoke returned identical OPTIONS and GET responses before and after. `npm test` passes 491 Node + 232 Deno; `deno fmt --check` and `deno lint` pass; `deno check` shows only the five B-48 errors, unchanged.
 
 **Status.** Fixed; committed and pushed to main on 2026-10-01 after owner sign-off. The failure affected only test runs, with no guest impact. Not deployed; production behavior is identical, and the change rides the next routine `reservation-cancel` redeploy. Afterward, check that an OPTIONS preflight with `Origin: https://ecovila.md` returns 200 and `Access-Control-Allow-Origin: https://ecovila.md`; roll back if it does not.
+
+---
+
+### B-54 — MAIB refund error answer recorded as a succeeded refund (High) — Data repaired 2026-11-25; code fixed by ADR-121 (committed 2026-11-26)
+
+**Symptom.** The owner found a cancelled booking (Nicolai Romanenco, 29→30 Nov 2026, booking group `f34a9efb…`) whose CRM showed the refund done, while maibmerchants still showed the MIA payment as Paid.
+
+**Cause.** MAIB answered the refund with HTTP 2xx and `{"errors":[{"errorArgs":null,"errorCode":"maib.common-2","errorMessage":"Technical error occurred in the system. Call system administrators."}]}`. `refundMaibPayment` failed only on `!response.ok || body.ok === false`, and `interpretMaibRefundResponse` counted an empty status as completed. So the refund row was recorded `succeeded` and the payment `refunded`, no alert fired, and the reconcile cron (which skips succeeded rows) never retried.
+
+**Scope (all 46 refund rows checked 2026-11-25).** Two cases, both MIA, and nowhere else: Romanenco, 2,564 MDL, 2026-11-24 (CRM delete, `maib-refund`); Mititelu, 5,522 MDL, 2026-10-12 (guest cancellation released by the reconcile cron). Payment age is not the cause: older MIA payments refunded fine. The error is on MAIB's side.
+
+**Repair.** Mititelu: the owner had refunded it by hand in maibmerchants in October. Romanenco: with owner approval, both rows were backed up and reset in one guarded transaction (refund → `requested` with `eligible_at` +7 days; payment → `paid`). The owner pressed "Eliberează acum", and MAIB answered `Created`, refundId `381fac97-2703-4297-98a5-5922470e7b62` (2026-11-25 21:03 UTC).
+
+**Fix.** ADR-121: one success test for every MAIB call; the refund call needs `ok: true` with no errors; the interpreter needs explicit evidence; failed attempts keep MAIB's answer and count the attempt.
+
+**Status.** Data repaired 2026-11-25. Code fixed by ADR-121: owner signed off 2026-11-26 and committed to main; deployment recorded in ADR-121.
+
+---
+
+### B-55 — Failed add-guests difference refunds are retried with no staff alert, age bound or ordering (Medium) — Open
+
+**Cause.** `refundPaidChanges` leaves a failed or unconfirmed difference refund `paid`, which is correct. But `sweepOrphanedChangeRefunds` (`reconcile-refunds`) only `console.error`s each failure: no staff alert, no `MAX_AGE_DAYS` bound, no ordering, and at most 10 groups per run. `maib-refund` and `scheduled-refunds` (`releaseNow`) also send no alert when only the differences are pending (the CRM shows staff a message at that moment). Before ADR-121, a MAIB error body on a difference refund was silently marked refunded; now it is retried silently.
+
+**Impact.** A difference refund that MAIB keeps refusing is retried every 30 minutes forever, and nobody is told after the first CRM message. Ten persistently failing groups would also starve newer ones. Fixing it properly needs dedup state (an `alerted_at` on `reservation_changes`, i.e. a migration).
+
+**Status.** Open (found in ADR-121 review by Gemini; pre-existing).
+
+---
+
+### B-56 — `maib-refund` has no `payment.status === 'refunded'` preflight (Low) — Open
+
+**Cause.** `findPayment` in `maib-refund` accepts `status in ('paid','refunded')`, and the only guard is a `succeeded` `maib_refunds` row. A payment marked `refunded` by manual reconciliation with no refund row would be sent to MAIB again. MAIB should answer REVERSED, which the engine records as a succeeded refund although no new money moved; or an error, which retries and alerts. `reservation-partial-cancel` already refuses this case (ADR-104).
+
+**Impact.** Misleading Finance records in a rare manual-reconciliation case; no double refund (MAIB allows one per payment).
+
+**Status.** Open (found in ADR-121 review by Gemini; pre-existing).
+
+---
+
+### B-57 — `plata.html` shows a 5xx error's text to the guest (Low) — Open
+
+**Cause.** `payment-link-public` returns any non-`HttpError` as HTTP 500 with `error.message`, and `js/plata.js` (~line 604) shows `error.message` before its localized fallback. A MAIB failure when starting a payment-link session therefore shows MAIB's English admin text (e.g. "Technical error occurred in the system. Call system administrators.") on the guest's screen. ADR-121 deliberately keeps this text unchanged rather than adding MAIB codes to it.
+
+**Fix direction.** Show `t('payLink.errorText')` for any 5xx in `js/plata.js`, or map provider errors to a generic `HttpError` in the function. The frontend route needs a TopHost upload.
+
+**Status.** Open (found in ADR-121 review by Gemini; pre-existing).

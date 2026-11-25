@@ -572,3 +572,209 @@ Deno.test('cancelScheduledRefund reports already_processing when the refund is c
   assertEquals(store.maib_refunds?.status, 'processing');
   assert(!updates.some((update) => update.table === 'reservations'), 'marker must not reset');
 });
+
+// ── B-54 / ADR-121 ───────────────────────────────────────────────────────────
+// The exact HTTP 2xx body MAIB returned for two MIA refunds that never executed.
+const MAIB_COMMON_2 = {
+  errors: [{
+    errorArgs: null,
+    errorCode: 'maib.common-2',
+    errorMessage: 'Technical error occurred in the system. Call system administrators.',
+  }],
+};
+
+function refundFetcher(answers: unknown[]) {
+  let call = 0;
+  const fetcher = ((url: string | URL | Request) => {
+    if (String(url).endsWith('/v2/auth/token')) {
+      return Promise.resolve(
+        new Response(JSON.stringify({
+          ok: true,
+          result: { accessToken: 'token', tokenType: 'Bearer' },
+        })),
+      );
+    }
+    const answer = answers[Math.min(call, answers.length - 1)];
+    call += 1;
+    return Promise.resolve(new Response(JSON.stringify(answer), { status: 200 }));
+  }) as typeof fetch;
+  return { fetcher, calls: () => call };
+}
+
+function refundInput(fetcher: typeof fetch) {
+  return {
+    payId: 'p1',
+    providerPayId: 'provider-p1',
+    bookingGroupId: 'g1',
+    quote: QUOTE,
+    reason: 'crm_cancellation',
+    source: 'test',
+    providerOptions: {
+      fetcher,
+      baseUrl: 'https://api.test',
+      clientId: 'client',
+      clientSecret: 'secret',
+    },
+  };
+}
+
+Deno.test('a 2xx maib.common-2 answer leaves the refund failed, with evidence, and the payment unrefunded', async () => {
+  const { client, store, updates } = makeClient({
+    maib_refunds: quotedRefundRow({ status: 'requested', attempts: 0, provider_status: 'PENDING' }),
+    maib_payments: { pay_id: 'p1', status: 'paid' },
+  });
+  const provider = refundFetcher([MAIB_COMMON_2]);
+
+  const outcome = await attemptBookingRefund(client, refundInput(provider.fetcher));
+
+  assertEquals(outcome.ok, false);
+  assert(outcome.error?.startsWith('maib.common-2: Technical error'), outcome.error);
+  assertEquals(store.maib_refunds?.status, 'failed');
+  assertEquals(store.maib_refunds?.error_message, outcome.error);
+  assertEquals(store.maib_refunds?.provider_status, null);
+  assertEquals(store.maib_refunds?.response_payload, { ...MAIB_COMMON_2, httpStatus: 200 });
+  assertEquals(store.maib_refunds?.attempts, 1);
+  assert(typeof store.maib_refunds?.last_attempt_at === 'string');
+  assertEquals(store.maib_payments?.status, 'paid');
+  assert(!updates.some((update) => update.table === 'maib_payments'), 'payment must stay paid');
+});
+
+Deno.test('a failed refund is retried with the attempt counted, and a later Created settles it', async () => {
+  const { client, store } = makeClient({
+    maib_refunds: quotedRefundRow({ status: 'requested' }),
+    maib_payments: { pay_id: 'p1', status: 'paid' },
+  });
+  const success = { ok: true, result: { refundId: 'r-1', status: 'Created' } };
+  const provider = refundFetcher([MAIB_COMMON_2, success]);
+
+  const first = await attemptBookingRefund(client, refundInput(provider.fetcher));
+  assertEquals(first.ok, false);
+  assertEquals(store.maib_refunds?.attempts, 1);
+
+  const second = await attemptBookingRefund(client, refundInput(provider.fetcher));
+  assertEquals(second.ok, true);
+  assertEquals(store.maib_refunds?.attempts, 2);
+  assertEquals(store.maib_refunds?.status, 'succeeded');
+  assertEquals(store.maib_refunds?.error_message, null);
+  assertEquals(store.maib_refunds?.provider_refund_id, 'r-1');
+  assertEquals(store.maib_refunds?.response_payload, success);
+  assertEquals(store.maib_payments?.status, 'refunded');
+  assertEquals(provider.calls(), 2);
+});
+
+Deno.test('a refund settled by another executor after our read is not re-claimed or re-sent', async () => {
+  let settledOnce = false;
+  const holder: { store?: Record<string, Record<string, unknown> | null> } = {};
+  const made = makeClient(
+    { maib_refunds: quotedRefundRow({ status: 'requested' }) },
+    {
+      onRead: (table) => {
+        // The other executor confirms the refund right after our first read.
+        if (table === 'maib_refunds' && !settledOnce && holder.store) {
+          settledOnce = true;
+          holder.store.maib_refunds = {
+            ...holder.store.maib_refunds,
+            status: 'succeeded',
+            response_payload: { ok: true, result: { status: 'Created', refundId: 'r-other' } },
+          };
+        }
+      },
+    },
+  );
+  holder.store = made.store;
+  const provider = refundFetcher([{ ok: true, result: { status: 'Created', refundId: 'r-2' } }]);
+
+  const outcome = await attemptBookingRefund(made.client, refundInput(provider.fetcher));
+
+  assertEquals(outcome.ok, true);
+  assertEquals(outcome.cancelled, undefined);
+  assertEquals(outcome.payload, { ok: true, result: { status: 'Created', refundId: 'r-other' } });
+  assertEquals(provider.calls(), 0);
+  assertEquals(made.store.maib_refunds?.status, 'succeeded');
+});
+
+Deno.test('a staff-aborted refund is still refused after the ADR-121 re-read', async () => {
+  const { client, store } = makeClient({
+    maib_refunds: quotedRefundRow({ status: 'cancelled' }),
+  });
+  const provider = refundFetcher([{ ok: true, result: { status: 'Created', refundId: 'r-3' } }]);
+
+  const outcome = await attemptBookingRefund(client, refundInput(provider.fetcher));
+
+  assertEquals(outcome.ok, false);
+  assertEquals(outcome.cancelled, true);
+  assertEquals(provider.calls(), 0);
+  assertEquals(store.maib_refunds?.status, 'cancelled');
+});
+
+Deno.test('a MAIB error never overwrites a success another executor recorded during our call', async () => {
+  const otherPayload = { ok: true, result: { status: 'Created', refundId: 'r-other' } };
+  const { client, store } = makeClient({
+    maib_refunds: quotedRefundRow({ status: 'requested' }),
+  });
+  const fetcher = ((url: string | URL | Request) => {
+    if (String(url).endsWith('/v2/auth/token')) {
+      return Promise.resolve(
+        new Response(
+          JSON.stringify({ ok: true, result: { accessToken: 't', tokenType: 'Bearer' } }),
+        ),
+      );
+    }
+    // The other executor settles while our MAIB call is in flight.
+    store.maib_refunds = {
+      ...store.maib_refunds,
+      status: 'succeeded',
+      response_payload: otherPayload,
+    };
+    return Promise.resolve(new Response(JSON.stringify(MAIB_COMMON_2), { status: 200 }));
+  }) as typeof fetch;
+
+  const outcome = await attemptBookingRefund(client, refundInput(fetcher));
+
+  assertEquals(outcome.ok, false);
+  assertEquals(store.maib_refunds?.status, 'succeeded');
+  assertEquals(store.maib_refunds?.response_payload, otherPayload);
+});
+
+Deno.test('a deliberate staff refund (allowCancelled) still runs over an aborted refund', async () => {
+  const { client, store } = makeClient({
+    maib_refunds: quotedRefundRow({ status: 'cancelled', attempts: 0 }),
+    maib_payments: { pay_id: 'p1', status: 'paid' },
+  });
+  const provider = refundFetcher([{ ok: true, result: { status: 'Created', refundId: 'r-4' } }]);
+
+  const outcome = await attemptBookingRefund(client, {
+    ...refundInput(provider.fetcher),
+    allowCancelled: true,
+  });
+
+  assertEquals(outcome.ok, true);
+  assertEquals(provider.calls(), 1);
+  assertEquals(store.maib_refunds?.status, 'succeeded');
+  assertEquals(store.maib_refunds?.attempts, 1);
+});
+
+Deno.test('a competing quote is refused before the claim touches a failed row', async () => {
+  const failedRow = quotedRefundRow({
+    status: 'failed',
+    attempts: 3,
+    error_message: 'maib.common-2: Technical error',
+  });
+  const { client, store, updates } = makeClient({ maib_refunds: failedRow });
+  const provider = refundFetcher([{ ok: true, result: { status: 'Created', refundId: 'r-5' } }]);
+
+  await assertRejects(
+    () =>
+      attemptBookingRefund(client, {
+        ...refundInput(provider.fetcher),
+        quote: { ...QUOTE, net: QUOTE.net - 1, withheld: QUOTE.withheld + 1 },
+      }),
+    Error,
+  );
+
+  assertEquals(provider.calls(), 0);
+  assertEquals(updates.length, 0);
+  assertEquals(store.maib_refunds?.status, 'failed');
+  assertEquals(store.maib_refunds?.attempts, 3);
+  assertEquals(store.maib_refunds?.error_message, 'maib.common-2: Technical error');
+});

@@ -114,6 +114,14 @@ cleanup consistent with these. Update this file if a convention is deliberately 
   enforces this).
 - Refund amounts are integer MDL; `_shared/refundPolicy.ts` computes the quote once at intent, it is
   persisted, and executors send the stored net amount without recomputing it.
+- Every MAIB call reads its answer through `readMaibResponse` in `_shared/maib.ts` (ADR-121);
+  never `response.json().catch(() => ({}))` plus a `body.ok === false` check. A call fails on a
+  non-2xx status, a non-object body, `ok: false`, or an `errors` list without `ok: true`, and
+  throws `MaibApiError`. Money-moving calls pass `strict: true` (only `ok: true` with no errors
+  is an answer). `allowEmpty` is for reads and cancels only. A refund is "done" only on explicit
+  evidence (`interpretMaibRefundResponse`): `ok: true` plus OK, CREATED or REVERSED, or an empty
+  status with a `refundId`. Store `maibErrorDetail(error)` (code + text) in records and alerts;
+  keep `MaibApiError.message` as MAIB's bare text, because some endpoints show it to guests.
 - Holidays are recurring month-day rules: fetch the whole `holidays` table; never
   filter it by a date range (client or server).
   Pending cash holds may be cancelled through the manage-token confirmation flow; paid

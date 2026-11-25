@@ -448,7 +448,15 @@ describe('EcoVila Step 7 Supabase Edge Functions', () => {
     assert.match(migration, /commission_rate_bps\s*= excluded\.commission_rate_bps/);
     assert.match(migration, /refund_policy_version\s*= excluded\.refund_policy_version/);
 
-    assert.match(refunds, /\.update\(\{ status: 'processing' \}\)/);
+    // The existing-row claim also counts the attempt (ADR-121), but it must
+    // never rewrite the stored quote another intent wrote.
+    const claimUpdate = refunds.match(/\.update\(\{\s*status: 'processing',[^}]*\}\)/);
+    assert.ok(claimUpdate, 'the existing-row claim must set processing');
+    assert.doesNotMatch(
+      claimUpdate[0],
+      /amount|withheld_commission|commission_rate_bps|refund_policy_version/,
+      'the claim must never rewrite the stored refund quote',
+    );
     assert.match(refunds, /assertQuoteMatches\(input\.quote, quoteFromRefundRow\(claimed\[0\]\)\)/);
     assert.doesNotMatch(changes, /change\.refund_amount \?\? change\.difference_amount/);
     assert.match(

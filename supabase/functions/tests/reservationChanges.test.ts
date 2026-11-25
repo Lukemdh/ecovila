@@ -638,3 +638,77 @@ Deno.test('refundPaidChanges executes stored nets and only falls back for explic
   assertEquals(updatePayloads[1].refund_rate_bps, 0);
   assertEquals(updatePayloads[1].refund_policy_version, 'legacy-full-refund');
 });
+
+Deno.test('refundPaidChanges keeps an add-guests difference paid when MAIB answers 2xx maib.common-2 (B-54)', async () => {
+  const { refundPaidChanges } = await import('../_shared/reservationChanges.ts');
+  const rows = [{
+    id: 'quoted',
+    booking_group_id: 'grp-1',
+    provider_payment_id: 'provider-quoted',
+    difference_amount: 1000,
+    refund_amount: 986,
+    status: 'paid',
+  }];
+  const updatePayloads: Array<Record<string, unknown>> = [];
+  const client = {
+    from(table: string) {
+      assertEquals(table, 'reservation_changes');
+      let updatePayload: Record<string, unknown> | null = null;
+      const builder = {
+        select: () => builder,
+        update(payload: Record<string, unknown>) {
+          updatePayload = payload;
+          updatePayloads.push(payload);
+          return builder;
+        },
+        eq: () => builder,
+        is: () => builder,
+        gt: () => builder,
+        then(resolve: (value: unknown) => unknown) {
+          return Promise.resolve(resolve(
+            updatePayload ? { data: null, error: null } : { data: rows, error: null },
+          ));
+        },
+      };
+      return builder;
+    },
+  };
+  const fetcher = ((url: string | URL | Request) => {
+    if (String(url).endsWith('/v2/auth/token')) {
+      return Promise.resolve(
+        new Response(JSON.stringify({
+          ok: true,
+          result: { accessToken: 'token', tokenType: 'Bearer' },
+        })),
+      );
+    }
+    return Promise.resolve(
+      new Response(JSON.stringify({
+        errors: [{
+          errorArgs: null,
+          errorCode: 'maib.common-2',
+          errorMessage: 'Technical error occurred in the system. Call system administrators.',
+        }],
+      })),
+    );
+  }) as typeof fetch;
+
+  const originalError = console.error;
+  console.error = () => {};
+  let results;
+  try {
+    results = await refundPaidChanges(client as never, 'grp-1', 'test', {
+      fetcher,
+      baseUrl: 'https://api.test',
+      clientId: 'client',
+      clientSecret: 'secret',
+    });
+  } finally {
+    console.error = originalError;
+  }
+
+  assertEquals(results.map((result) => result.ok), [false]);
+  assertEquals(results[0].error?.startsWith('maib.common-2: Technical error'), true);
+  // Never marked refunded: the change stays 'paid' for the reconcile sweep.
+  assertEquals(updatePayloads, []);
+});

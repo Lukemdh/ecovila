@@ -9,7 +9,7 @@
 // retries until it succeeds. MAIB allows exactly one refund per payment, so the
 // retry loop is safe by construction: re-attempting an already-executed refund
 // returns REVERSED, which resolves the row instead of paying twice.
-import { type MaibFetchOptions, refundMaibPayment } from './maib.ts';
+import { MaibApiError, maibErrorDetail, type MaibFetchOptions, refundMaibPayment } from './maib.ts';
 import { sendStaffAlert } from './alerts.ts';
 import { HttpError } from './http.ts';
 import { REFUND_POLICY_VERSION_LEGACY, type RefundQuote, sameRefundMoney } from './refundPolicy.ts';
@@ -83,6 +83,8 @@ export type RefundAttemptOutcome = {
 };
 
 type RefundResponseBody = Record<string, unknown> & {
+  ok?: unknown;
+  errors?: unknown;
   result?: {
     refundId?: string | number | null;
     status?: string | null;
@@ -92,31 +94,38 @@ type RefundResponseBody = Record<string, unknown> & {
   status?: string | null;
 };
 
-// A response with no status field at all is treated as completed: that was the
-// pre-ADR-088 behavior for every refund that genuinely worked, and demoting it
-// to "processing" would park every refund in limbo if the provider ever omits
-// the field. The reconcile cron only ever touches rows that are NOT succeeded,
-// so this default cannot resurrect a resolved refund.
+// Money moved only when MAIB says so explicitly (ADR-088, tightened by ADR-121).
+// A body counts only with `ok: true` and no `errors`: MAIB once answered a
+// refund with a bare `{"errors":[{"errorCode":"maib.common-2",...}]}`, and the
+// old "no status = completed" default recorded it as a refund that never
+// happened (B-54). Then:
+// - OK (card) and CREATED (MIA instant transfer, which settles immediately;
+//   verified against the maibmerchants statement, ADR-094) are completed.
+// - REVERSED means an earlier refund already executed.
+// - An empty status still completes, but only with a refundId as evidence.
+// Everything else, including `{}`, `null` and malformed bodies, stays a
+// retryable row. A false "unresolved" is safe: MAIB allows one refund per
+// payment, so the cron's retry resolves it or staff are alerted.
 export function interpretMaibRefundResponse(raw: unknown): MaibRefundInterpretation {
-  const body = (raw && typeof raw === 'object' ? raw : {}) as RefundResponseBody;
-  const result = body.result && typeof body.result === 'object' ? body.result : {};
+  const body = (isPlainObject(raw) ? raw : {}) as RefundResponseBody;
+  const result = isPlainObject(body.result) ? body.result : {};
   const providerStatus = String(result.status ?? body.status ?? '').trim().toUpperCase();
   const refundId = String(result.refundId ?? body.refundId ?? '').trim() || null;
+  const hasErrors = Array.isArray(body.errors) && body.errors.length > 0;
+  const confirmed = body.ok === true && !hasErrors;
 
   return {
-    // MIA instant (bank-transfer) refunds report result.status CREATED on success:
-    // the credit-transfer is created and settles immediately (verified against the
-    // maibmerchants statement — Vera/Alina refunds, ADR-094). Treating CREATED as
-    // unconfirmed parked every real MIA refund as "processing" and fired a false
-    // "refund not finalized" staff alert. OK is the card/other success; REVERSED
-    // means a refund already executed; anything else (or a thrown provider error)
-    // stays a retryable row.
-    completed: providerStatus === '' || providerStatus === 'OK' ||
-      providerStatus === 'CREATED',
-    alreadyRefunded: providerStatus === 'REVERSED',
+    completed: confirmed &&
+      (providerStatus === 'OK' || providerStatus === 'CREATED' ||
+        (providerStatus === '' && refundId !== null)),
+    alreadyRefunded: confirmed && providerStatus === 'REVERSED',
     providerStatus,
     refundId,
   };
+}
+
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+  return Boolean(value && typeof value === 'object' && !Array.isArray(value));
 }
 
 export async function findRefundRow(client: SupabaseClient, payId: string) {
@@ -325,15 +334,31 @@ export async function attemptBookingRefund(
   };
 
   if (existing) {
+    // A competing quote is refused before the claim touches the row, so a 409
+    // never resets a failed row's status, attempts or error. The RETURNING
+    // check below still guards the race this read cannot see.
+    if (existing.status !== 'cancelled' || input.allowCancelled) {
+      assertQuoteMatches(input.quote, quoteFromRefundRow(existing));
+    }
     // Guarded claim instead of a blind upsert: a concurrent staff abort
     // (status 'cancelled') must win — the old upsert resurrected the row to
     // 'requested' and paid out a refund staff had just cancelled (ADR-099).
+    // It also counts the attempt, which the status-only claim from ADR-105 had
+    // stopped doing (prod rows attempted twice still read attempts 0), and
+    // never touches a row another executor already settled (ADR-121).
     let query = table<MaibRefundRow[]>(client, 'maib_refunds')
       // An executor may claim ownership of the attempt, but the monetary quote
       // is immutable once another intent wrote it. RETURNING is authoritative:
       // comparing the earlier read alone would leave a check-then-act race.
-      .update({ status: 'processing' })
-      .eq('pay_id', input.payId);
+      .update({
+        status: 'processing',
+        attempts,
+        last_attempt_at: now,
+        updated_at: now,
+        error_message: null,
+      })
+      .eq('pay_id', input.payId)
+      .neq('status', 'succeeded');
     if (!input.allowCancelled) {
       query = query.neq('status', 'cancelled');
     }
@@ -342,6 +367,13 @@ export async function attemptBookingRefund(
     );
     if (claimError) throw new Error(claimError.message);
     if (!claimed || !claimed.length) {
+      // Nothing claimed: either staff aborted the refund, or another executor
+      // confirmed it between our read and the claim. Only the abort refuses.
+      const current = await findRefundRow(client, input.payId);
+      if (current?.status === 'succeeded') {
+        assertQuoteMatches(input.quote, quoteFromRefundRow(current));
+        return { ok: true, payload: current.response_payload || {} };
+      }
       return {
         ok: false,
         cancelled: true,
@@ -357,20 +389,22 @@ export async function attemptBookingRefund(
 
   let raw: Record<string, unknown>;
   try {
-    raw = (await refundMaibPayment(
+    raw = await refundMaibPayment(
       input.providerPayId,
       input.quote.net,
       input.reason,
       input.providerOptions,
-    )) as Record<
-      string,
-      unknown
-    >;
+    );
   } catch (error) {
-    const message = error instanceof Error ? error.message : 'Refund failed.';
+    const message = error instanceof Error ? maibErrorDetail(error) : 'Refund failed.';
+    // Keep MAIB's own answer as evidence (ADR-121): before, a failed attempt
+    // stored only a message, and a stale provider_status from an earlier
+    // attempt survived. A network error has no answer, so the last one stays.
     await updateRefundRow(client, input.payId, {
       status: 'failed',
       error_message: message,
+      provider_status: null,
+      ...(error instanceof MaibApiError ? { response_payload: error.toPayload() } : {}),
       updated_at: new Date().toISOString(),
     }, { unlessSucceeded: true });
     return { ok: false, error: message };

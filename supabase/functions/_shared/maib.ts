@@ -83,14 +83,11 @@ export async function createMaibCheckout(
     },
     body: JSON.stringify(payload),
   });
-  const body = await response.json().catch(() => ({}));
+  const body = await readMaibResponse(response, 'Maib checkout session could not be created.');
+  const result = isRecord(body.result) ? body.result : {};
 
-  if (!response.ok || body?.ok === false) {
-    throw new Error(formatMaibError(body, 'Maib checkout session could not be created.'));
-  }
-
-  const payId = String(body?.result?.checkoutId || '').trim();
-  const payUrl = String(body?.result?.checkoutUrl || '').trim();
+  const payId = trim(result.checkoutId);
+  const payUrl = trim(result.checkoutUrl);
 
   if (!payId || !payUrl) {
     throw new Error('Maib checkout response did not include checkoutId and checkoutUrl.');
@@ -113,13 +110,11 @@ export async function getMaibCheckout(
       headers: { Authorization: `${token.tokenType} ${token.accessToken}` },
     },
   );
-  const body = await response.json().catch(() => ({}));
+  const body = await readMaibResponse(response, 'Maib checkout could not be read.', {
+    allowEmpty: true,
+  });
 
-  if (!response.ok || body?.ok === false) {
-    throw new Error(formatMaibError(body, 'Maib checkout could not be read.'));
-  }
-
-  const result = isRecord(body?.result) ? body.result : {};
+  const result = isRecord(body.result) ? body.result : {};
   const order = isRecord(result.order) ? result.order : {};
   const payment = isRecord(result.payment) ? result.payment : {};
   const rawAmount = Number(result.amount);
@@ -131,7 +126,7 @@ export async function getMaibCheckout(
     orderId: trim(order.id),
     paymentId: trim(payment.paymentId),
     paymentStatus: trim(payment.status),
-    raw: isRecord(body) ? body : {},
+    raw: body,
   };
 }
 
@@ -176,11 +171,9 @@ export async function cancelMaibCheckout(
         headers: { Authorization: `${token.tokenType} ${token.accessToken}` },
       },
     );
-    const body = await response.json().catch(() => ({}));
-
-    if (!response.ok || body?.ok === false) {
-      throw new Error(formatMaibError(body, 'Maib checkout could not be cancelled.'));
-    }
+    await readMaibResponse(response, 'Maib checkout could not be cancelled.', {
+      allowEmpty: true,
+    });
 
     return true;
   } catch (error) {
@@ -193,12 +186,16 @@ export async function cancelMaibCheckout(
   }
 }
 
+// Refunds move money, so only an explicit `{ ok: true }` without errors counts
+// as an answer (ADR-121). MAIB has answered a refund with HTTP 2xx and a bare
+// `{"errors":[{"errorCode":"maib.common-2",...}]}` body — no `ok`, no result —
+// and the old `body.ok === false` test let that through as a success (B-54).
 export async function refundMaibPayment(
   payId: string,
   amount: number,
   reason: string,
   options: MaibFetchOptions = {},
-) {
+): Promise<Record<string, unknown>> {
   const fetcher = options.fetcher || fetch;
   const baseUrl = (options.baseUrl || getMaibBaseUrl()).replace(/\/+$/, '');
   const token = await getMaibAccessToken({ ...options, fetcher, baseUrl });
@@ -210,13 +207,10 @@ export async function refundMaibPayment(
     },
     body: JSON.stringify({ amount, reason }),
   });
-  const body = await response.json().catch(() => ({}));
 
-  if (!response.ok || body?.ok === false) {
-    throw new Error(formatMaibError(body, 'Maib refund could not be created.'));
-  }
-
-  return body;
+  return await readMaibResponse(response, 'Maib refund could not be created.', {
+    strict: true,
+  });
 }
 
 // ── MIA QR (instant payments) ──────────────────────────────────────────────
@@ -287,13 +281,9 @@ export async function createMaibMiaQr(
     },
     body: JSON.stringify(payload),
   });
-  const body = await response.json().catch(() => ({}));
+  const body = await readMaibResponse(response, 'Maib MIA QR could not be created.');
 
-  if (!response.ok || body?.ok === false) {
-    throw new Error(formatMaibError(body, 'Maib MIA QR could not be created.'));
-  }
-
-  const result = isRecord(body?.result) ? body.result : {};
+  const result = isRecord(body.result) ? body.result : {};
   const qrId = trim(result.qrId);
   const url = trim(result.url);
 
@@ -324,13 +314,11 @@ export async function getMaibMiaPaymentByOrderId(
       headers: { Authorization: `${token.tokenType} ${token.accessToken}` },
     },
   );
-  const body = await response.json().catch(() => ({}));
+  const body = await readMaibResponse(response, 'Maib MIA payments could not be read.', {
+    allowEmpty: true,
+  });
 
-  if (!response.ok || body?.ok === false) {
-    throw new Error(formatMaibError(body, 'Maib MIA payments could not be read.'));
-  }
-
-  const result = isRecord(body?.result) ? body.result : {};
+  const result = isRecord(body.result) ? body.result : {};
   const rawItems: unknown[] = Array.isArray(result.items) ? result.items as unknown[] : [];
   const items = rawItems.filter(isRecord);
   if (!items.length) {
@@ -361,13 +349,9 @@ export async function cancelMaibMiaQr(
       body: JSON.stringify({ reason: trim(reason) || 'cancelled' }),
     },
   );
-  const body = await response.json().catch(() => ({}));
-
-  if (!response.ok || body?.ok === false) {
-    throw new Error(formatMaibError(body, 'Maib MIA QR could not be cancelled.'));
-  }
-
-  return body;
+  return await readMaibResponse(response, 'Maib MIA QR could not be cancelled.', {
+    allowEmpty: true,
+  });
 }
 
 export function normalizeMaibMiaPaymentStatus(
@@ -435,14 +419,11 @@ export async function getMaibAccessToken(options: MaibFetchOptions = {}) {
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ clientId, clientSecret }),
   });
-  const body = await response.json().catch(() => ({}));
+  const body = await readMaibResponse(response, 'Maib authentication failed.');
+  const result = isRecord(body.result) ? body.result : {};
 
-  if (!response.ok || body?.ok === false) {
-    throw new Error(formatMaibError(body, 'Maib authentication failed.'));
-  }
-
-  const accessToken = String(body?.result?.accessToken || '').trim();
-  const tokenType = String(body?.result?.tokenType || 'Bearer').trim() || 'Bearer';
+  const accessToken = trim(result.accessToken);
+  const tokenType = trim(result.tokenType) || 'Bearer';
 
   if (!accessToken) {
     throw new Error('Maib authentication response did not include an access token.');
@@ -634,6 +615,94 @@ export function getMaibCallbackUrl() {
   return `${requiredEnv('SUPABASE_URL').replace(/\/+$/, '')}/functions/v1/maib-callback`;
 }
 
+// A MAIB call that did not succeed. Carries what MAIB actually sent, so a
+// failed refund can keep the provider's evidence instead of only a message.
+export class MaibApiError extends Error {
+  readonly httpStatus: number;
+  readonly body: unknown;
+  readonly codes: string[];
+
+  constructor(message: string, httpStatus: number, body: unknown) {
+    super(message);
+    this.name = 'MaibApiError';
+    this.httpStatus = httpStatus;
+    this.body = body;
+    this.codes = maibErrorCodes(body);
+  }
+
+  // Always a JSON object (maib_refunds.response_payload is NOT NULL). MAIB's own
+  // keys stay at the top level so `response_payload ? 'errors'` keeps working.
+  toPayload(): Record<string, unknown> {
+    const base = isPlainRecord(this.body) ? this.body : { raw: this.body ?? null };
+    return { ...base, httpStatus: this.httpStatus };
+  }
+}
+
+// The message plus MAIB's error codes, for refund records and staff alerts:
+// "maib.common-2: Technical error occurred…" is what MAIB support asks for.
+// MaibApiError.message itself stays MAIB's bare text, because some payment
+// endpoints already pass it to the guest's screen (see B-57).
+export function maibErrorDetail(error: unknown): string {
+  if (!(error instanceof Error)) {
+    return 'Unexpected MAIB error.';
+  }
+  if (!(error instanceof MaibApiError) || !error.codes.length) {
+    return error.message;
+  }
+  const codes = error.codes.join(', ');
+  return error.message.startsWith(codes) ? error.message : `${codes}: ${error.message}`;
+}
+
+type MaibResponseRules = {
+  // Money-moving calls: anything but an explicit `ok: true` with no errors fails.
+  strict?: boolean;
+  // Reads and cancels only: an empty 2xx body (e.g. 204) stays a no-op, as it
+  // was before ADR-121. Never set on refunds, sessions or the token.
+  allowEmpty?: boolean;
+};
+
+// Single success test for every MAIB call (ADR-121). Fails on a non-2xx status,
+// a body that is not a JSON object (empty, HTML, `null`, an array), `ok: false`,
+// or an `errors` list without `ok: true`. Strict callers also need `ok: true`
+// and no errors at all. Non-strict reads and session calls tolerate an errors
+// list next to `ok: true`, so an advisory warning can never block a guest from
+// paying; none has been seen from MAIB.
+async function readMaibResponse(
+  response: Response,
+  fallback: string,
+  rules: MaibResponseRules = {},
+): Promise<Record<string, unknown>> {
+  const text = await response.text().catch(() => '');
+  if (rules.allowEmpty && response.ok && !text.trim()) {
+    return {};
+  }
+  let body: unknown = null;
+  if (text.trim()) {
+    try {
+      body = JSON.parse(text);
+    } catch {
+      body = text.slice(0, 500);
+    }
+  }
+
+  if (!response.ok || !isPlainRecord(body) || isMaibFailureBody(body, rules)) {
+    throw new MaibApiError(formatMaibError(body, fallback), response.status, body);
+  }
+
+  return body;
+}
+
+function isMaibFailureBody(body: Record<string, unknown>, rules: MaibResponseRules) {
+  if (body.ok === false) {
+    return true;
+  }
+  const hasErrors = Array.isArray(body.errors) && body.errors.length > 0;
+  if (rules.strict) {
+    return body.ok !== true || hasErrors;
+  }
+  return hasErrors && body.ok !== true;
+}
+
 function formatMaibError(body: unknown, fallback: string) {
   const errors = isRecord(body) && Array.isArray(body.errors) ? body.errors : [];
   const message = errors
@@ -651,6 +720,22 @@ function maibErrorMessage(error: unknown) {
 
   const item = error as MaibErrorItem;
   return String(item.errorMessage || item.message || item.errorCode || '');
+}
+
+function maibErrorCodes(body: unknown) {
+  const errors = isRecord(body) && Array.isArray(body.errors) ? body.errors : [];
+  return errors
+    .map((error) => (isRecord(error) ? maibErrorCode(error as MaibErrorItem) : ''))
+    .filter(Boolean);
+}
+
+function maibErrorCode(item: MaibErrorItem) {
+  const code = item.errorCode;
+  return code === undefined || code === null ? '' : String(code).trim();
+}
+
+function isPlainRecord(value: unknown): value is Record<string, unknown> {
+  return isRecord(value) && !Array.isArray(value);
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {

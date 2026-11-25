@@ -193,7 +193,7 @@ accepted before public launch:
 | Area | Verdict | Evidence |
 |------|---------|----------|
 | Test suite | Green | `npm test` -> 491 Node + 232 Deno tests pass on 2026-09-30, independent of run date; concurrent Deno runs no longer collide (B-49) |
-| Payment integrity | Green locally | B-23/B-24/B-25 deployed; ADR-106/107 payment links live since 2026-08-27; their deploy record notes no payment link paid and no cross-type move billed with real money yet |
+| Payment integrity | Green locally | B-23/B-24/B-25 deployed; ADR-106/107 payment links live since 2026-08-27; their deploy record notes no payment link paid and no cross-type move billed with real money yet. B-54 (2026-11-25): two MIA refunds that MAIB refused with a 2xx error body were recorded as done; both guests are now paid, and the ADR-121 fix (fail-closed MAIB answers) was signed off and committed on 2026-11-26 |
 | Deno lint/type/format | Mostly clean | `deno lint` and `deno fmt --check` pass; `deno check` has five known `backfill-review-requests/index.ts` errors (B-48, open) |
 | Static local references | Green | Root, `/ru/`, `/en/`, booking, CRM, legal, and required assets are covered by tests |
 | Local static serving | Green | `index.html`, `site.html`, `rezervari.html`, `admin/`, hero MP4 return HTTP 200 locally |

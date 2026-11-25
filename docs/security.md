@@ -357,3 +357,14 @@ and `_`. The results are re-filtered in JS regardless, so a wildcard could not h
 match — but it could have filled the row limit with the wrong reservations. The `guest_notes` lookup
 uses equality (the column is CHECK-enforced lowercase). No `.or()` string is built from
 user-controlled values anywhere in this feature (B-30).
+
+## ADR-121 — MAIB answers are read fail-closed (2026-11-25; committed 2026-11-26)
+
+Not an access-control change; it is about trusting an external provider's answer. MAIB
+refused two refunds with HTTP 2xx and an `errors` body with no `ok` field, and the old
+check (`body.ok === false` only) recorded both as executed (B-54). All MAIB calls now go
+through one reader that treats a non-2xx status, a non-object body, `ok: false` or an
+`errors` list without `ok: true` as a failure; the refund call accepts only `ok: true`
+with no errors. Failed attempts keep MAIB's answer as evidence. No new secrets, RLS,
+grants or endpoints. Guest-visible error text is unchanged; its existing exposure of
+MAIB's English admin message on `plata.html` is logged as B-57.

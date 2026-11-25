@@ -4627,6 +4627,39 @@ matters because the frontend upload to TopHost is a manual step.
 
 ---
 
+### ADR-121 — A MAIB answer counts only when it says `ok: true`; failed refunds keep MAIB's evidence
+
+**Date:** 2026-11-25.
+
+**Problem (found in prod, B-54).** On 2026-11-24 the CRM cancelled a 2,600 MDL MIA booking and refunded 2,564 MDL (1.4% withheld, ADR-105). MAIB answered the refund call with HTTP 2xx and `{"errors":[{"errorArgs":null,"errorCode":"maib.common-2","errorMessage":"Technical error occurred in the system. Call system administrators."}]}`: no `ok`, no `result`, no money moved. The engine recorded the refund `succeeded`, flipped the payment to `refunded`, sent no staff alert, and the reconcile cron never retried it because it skips succeeded rows. A database sweep found one earlier case (5,522 MDL, 2026-10-12, reconcile cron). Two flaws stacked. All eight MAIB helpers treated only `!response.ok || body.ok === false` as failure, so an `errors` body without `ok` passed. And `interpretMaibRefundResponse` kept ADR-088's "empty status = completed" default; a test even pinned `{}`, `null` and malformed bodies as completed. The owner reports (2026-11-25) that the maibmerchants portal no longer allows refunds, so the API is the only refund route and a swallowed error has no manual fallback except a bank transfer to the payer's IBAN.
+
+**Decision.**
+1. **One success test for every MAIB call** (`readMaibResponse` in `_shared/maib.ts`). A call fails on a non-2xx status; a body that is not a JSON object (empty, invalid JSON, HTML, `null`, an array); `ok: false`; or a non-empty `errors` list without `ok: true`. The **refund call is strict**: anything but `ok: true` with no errors fails. Every failure throws `MaibApiError` (`httpStatus`, parsed `body`, `codes`, and `toPayload()`, always a JSON object).
+2. **Non-refund calls stay tolerant where a refusal would hurt a guest.** An errors list next to `ok: true` still passes on sessions and reads, so an advisory warning can never block a guest from paying (none has been seen). The two reads and two cancels (`allowEmpty`) keep treating an empty 2xx body (e.g. 204) as a no-op, exactly as before. Refunds, sessions and the token never accept an empty body.
+3. **`interpretMaibRefundResponse` needs explicit evidence.** OK, CREATED and REVERSED count only with `ok: true` and no errors; an empty status completes only with a `refundId`; anything else stays unresolved. A false "unresolved" is the safe direction: MAIB allows one refund per payment, so the cron's retry resolves it (REVERSED) or keeps alerting staff.
+4. **A failed attempt keeps MAIB's answer.** The catch path stores `MaibApiError.toPayload()` in `response_payload` (MAIB's keys at the top level, plus `httpStatus`), clears a stale `provider_status`, and records `maibErrorDetail(error)` ("maib.common-2: Technical error…") as `error_message`. The staff alert carries the same text. `MaibApiError.message` itself stays MAIB's bare text, because some payment endpoints already pass 5xx text to the guest (B-57); this change does not alter guest-visible wording.
+5. **The existing-row claim counts the attempt again** (`attempts`, `last_attempt_at`, `updated_at`, cleared `error_message`). ADR-105 (`e617322`) had narrowed the claim to `status` alone so it could never rewrite the stored quote, which also dropped these; prod rows attempted twice still read `attempts: 0`. The claim still writes no money column. The claim also skips a row another executor already settled (`.neq('status','succeeded')`); when nothing is claimed it re-reads the row and returns success if it was settled, otherwise the existing staff-abort refusal. A competing quote is refused before the claim touches the row; the RETURNING check stays.
+
+**Alternatives rejected.** Refund-only checking: the read paths had the same hole, and a 2xx errors body on the MIA status read returned "no payment" instead of a lookup failure. Requiring `result` on the two reads: MAIB's exact "no payments yet" shape is unverified, and a wrong guess would flip every unpaid payment-link poll to `lookupFailed`. Throwing on any errors list everywhere: it adds a guest-blocking failure mode on checkout for no observed benefit. Putting MAIB codes in `MaibApiError.message`: it would change the text a guest sees on `plata.html`.
+
+**Team process.** Gemini 4 Hydrogen (XHigh) through agy proposed its own fix, critiqued the draft (its findings shaped decisions 3–5: refundId evidence, non-null evidence payload, attempt counting, the settled-row guard), then QA'd the implementation twice. The QA's five findings were all checked against the code: three were fixed in this change (guest text, empty bodies, pre-claim quote check), test gaps were filled, and one (difference-refund alerts) is logged as B-55. Codex was unavailable: every "sol" model was refused on the account, and `gpt-6-luna` reported its usage limit until 2026-12-25 and asked for a Plus upgrade.
+
+**Out of scope, logged.** B-55: failed add-guests difference refunds are retried by the reconcile sweep with no staff alert, no age bound and no ordering. B-56: `maib-refund` has no `payment.status === 'refunded'` preflight. B-57: `plata.html` shows a 5xx error's text to the guest.
+
+**Surface:** `supabase/functions/_shared/maib.ts`, `supabase/functions/_shared/refunds.ts`, `supabase/functions/_shared/reservationChanges.ts` (catch message only); tests in `supabase/functions/tests/{maib,refunds,refundCooldown,reservationChanges}.test.ts`; `tests/edge-functions.test.mjs` (the ADR-105 contract now checks that the claim never writes a money column, instead of matching its exact text). No migration, no frontend, no TopHost upload. `npm test`: 544 Node + 251 Deno pass; `deno fmt --check`, `deno lint` and `deno check` clean. All 7 new behaviour tests fail on the pre-change code.
+
+**Status:** owner signed off 2026-11-26; committed to main with this entry. Deployment is recorded in the DEPLOY STATUS line below once done.
+
+**Deploy order:**
+1. Owner sign-off on the written code (given 2026-11-26); commit to main.
+2. Redeploy the 14 functions that bundle the changed modules together, so no stale bundle keeps the old rules: `maib-callback`, `maib-create-payment`, `maib-mia-callback`, `maib-mia-status`, `maib-refund`, `payment-link-admin`, `payment-link-public`, `reconcile-refunds`, `reservation-cancel`, `reservation-cancel-notify`, `reservation-change-create`, `reservation-change-status`, `reservation-partial-cancel`, `scheduled-refunds`.
+3. `reservation-cancel` also carries ADR-118's `import.meta.main` guard. Run its live OPTIONS preflight from `https://ecovila.md` (200 with the matching `Access-Control-Allow-Origin`), or roll back.
+4. Safe smoke tests (no money moves): an unauthenticated POST to `maib-refund` returns 401; `reconcile-refunds` returns 401 without the cron secret. Watch the next real refund's row: `response_payload` should hold `ok: true` and `attempts` should be 1 or more.
+
+**Data repaired by hand on 2026-11-25 (owner-approved, before this code).** Romanenco (`pay_id 61b3dc19…`): rows backed up, the refund reset to `requested` with a 7-day `eligible_at` and the payment to `paid` in one guarded transaction. The owner pressed "Eliberează acum" in Finance → Restituiri programate, and MAIB answered `{"ok":true,"result":{"refundId":"381fac97-2703-4297-98a5-5922470e7b62","status":"Created"}}`. Mititelu (`pay_id fd1eca47…`): the owner had already refunded it by hand in the portal in October; the row stays `succeeded`, holding the original error body.
+
+---
+
 ## Open questions for the owner (decisions not yet made)
 
 - Should the owner-retained unused media (`ecovilavideo.mp4` HEVC master,
