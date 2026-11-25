@@ -44,7 +44,7 @@ High / Medium / Low.
 | B-35 | Saving a paid Daily repricing reports an uncollected supplement as historical income | High | Open |
 | B-36 | Finance refund reads silently swallow errors and under-report returned money | Medium | Open |
 | B-37 | Difference-link reads sent every visible reservation id in one URL (400 on a busy calendar) | High | Fixed |
-| B-54 | MAIB refund error answer (2xx, `errors`, no `ok`) recorded as a succeeded refund | High | Data repaired 2026-11-25; code fixed by ADR-121 (committed 2026-11-26) |
+| B-54 | MAIB refund error answer (2xx, `errors`, no `ok`) recorded as a succeeded refund | High | Fixed — LIVE 2026-11-26 (ADR-121) |
 | B-55 | Failed add-guests difference refunds are retried with no staff alert, age bound or ordering | Medium | Open |
 | B-56 | `maib-refund` has no `payment.status === 'refunded'` preflight | Low | Open |
 | B-57 | `plata.html` shows a 5xx error's text (MAIB's English admin message) to the guest | Low | Open |
@@ -842,7 +842,7 @@ grep for siblings.
 
 ---
 
-### B-54 — MAIB refund error answer recorded as a succeeded refund (High) — Data repaired 2026-11-25; code fixed by ADR-121 (committed 2026-11-26)
+### B-54 — MAIB refund error answer recorded as a succeeded refund (High) — Fixed — LIVE 2026-11-26 (ADR-121)
 
 **Symptom.** The owner found a cancelled booking (Nicolai Romanenco, 29→30 Nov 2026, booking group `f34a9efb…`) whose CRM showed the refund done, while maibmerchants still showed the MIA payment as Paid.
 
@@ -854,7 +854,7 @@ grep for siblings.
 
 **Fix.** ADR-121: one success test for every MAIB call; the refund call needs `ok: true` with no errors; the interpreter needs explicit evidence; failed attempts keep MAIB's answer and count the attempt.
 
-**Status.** Data repaired 2026-11-25. Code fixed by ADR-121: owner signed off 2026-11-26 and committed to main; deployment recorded in ADR-121.
+**Status.** Data repaired 2026-11-25. Code fixed by ADR-121 (`8cbf825`), LIVE since 2026-11-26 00:05 Chișinău (14 functions redeployed; deploy record in ADR-121).
 
 ---
 

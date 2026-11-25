@@ -358,7 +358,7 @@ match — but it could have filled the row limit with the wrong reservations. Th
 uses equality (the column is CHECK-enforced lowercase). No `.or()` string is built from
 user-controlled values anywhere in this feature (B-30).
 
-## ADR-121 — MAIB answers are read fail-closed (2026-11-25; committed 2026-11-26)
+## ADR-121 — MAIB answers are read fail-closed (2026-11-25; LIVE since 2026-11-26)
 
 Not an access-control change; it is about trusting an external provider's answer. MAIB
 refused two refunds with HTTP 2xx and an `errors` body with no `ok` field, and the old
