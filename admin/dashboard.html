@@ -15,7 +15,7 @@
       href="https://fonts.googleapis.com/css2?family=Cormorant+Garamond:wght@600;700&family=Montserrat:wght@400;500;600;700&display=swap"
       rel="stylesheet"
     >
-    <link rel="stylesheet" href="../css/crm.css?v=2026092901">
+    <link rel="stylesheet" href="../css/crm.css?v=2026111301">
   </head>
   <body class="crm-page">
     <div class="crm-mobile-block">
@@ -1037,79 +1037,82 @@
       </section>
 
       <section class="crm-panel" data-panel="pricing" aria-labelledby="pricing-title">
-        <div class="crm-panel-header crm-panel-header--stacked">
-          <h1 id="pricing-title">Prețuri</h1>
-          <p class="crm-panel-subtitle">Gestionează tarifele pentru diferite tipuri de sejur și perioade.</p>
-          <div class="crm-price-views" role="tablist" aria-label="Vizualizare prețuri">
-            <button class="crm-price-view is-active" type="button" role="tab" aria-selected="true" data-price-view="edit">Tarife</button>
-            <button class="crm-price-view" type="button" role="tab" aria-selected="false" data-price-view="schedule">Program</button>
+        <div class="crm-pricing">
+          <div class="crm-panel-header crm-panel-header--stacked">
+            <h1 id="pricing-title">Prețuri</h1>
+            <p class="crm-panel-subtitle">Perioadele de preț și tarifele pe noapte. Prețurile se aplică fiecărei nopți după data ei.</p>
+            <div class="crm-price-views" role="tablist" aria-label="Vizualizare prețuri">
+              <button class="crm-price-view is-active" type="button" role="tab" aria-selected="true" aria-controls="price-periods" id="price-periods-tab" data-price-view="periods">Perioade</button>
+              <button class="crm-price-view" type="button" role="tab" aria-selected="false" aria-controls="price-stay" id="price-stay-tab" data-price-view="stay">Verifică un sejur</button>
+              <button class="crm-price-view" type="button" role="tab" aria-selected="false" aria-controls="price-holidays" id="price-holidays-tab" data-price-view="holidays">Sărbători anuale</button>
+            </div>
+          </div>
+          <div id="price-periods" role="tabpanel" aria-labelledby="price-periods-tab" data-price-view-panel="periods">
+            <div data-price-periods aria-live="polite"><p class="crm-empty" role="status">Se încarcă programul de prețuri…</p></div>
+          </div>
+          <div id="price-stay" role="tabpanel" aria-labelledby="price-stay-tab" data-price-view-panel="stay" hidden>
+            <section class="crm-settings-section crm-stay-check" aria-labelledby="price-stay-title">
+              <h2 id="price-stay-title">Verifică un sejur</h2>
+              <form class="crm-stay-check__form" data-stay-form>
+                <label class="crm-field"><span>Tip cazare</span><select name="roomType" data-stay-room-type required></select></label>
+                <label class="crm-field"><span>Sosire</span><input type="date" name="checkIn" required></label>
+                <label class="crm-field"><span>Plecare</span><input type="date" name="checkOut" required></label>
+                <label class="crm-field"><span>Adulți</span><input type="number" name="adults" min="1" step="1" value="2" required></label>
+                <label class="crm-field"><span>Vârstele copiilor</span><input type="text" name="kidsAges" placeholder="ex: 5, 11"></label>
+                <label class="crm-field"><span>Unități</span><input type="number" name="units" min="1" step="1" placeholder="Automat"></label>
+                <button class="crm-button crm-button--primary" type="submit">Calculează</button>
+              </form>
+              <p class="crm-price-dialog__error" data-stay-error role="alert" hidden></p>
+              <div class="crm-stay-check__result" data-stay-result aria-live="polite"></div>
+              <p class="crm-note">Același calcul ca pe site; nu creează nicio rezervare.</p>
+            </section>
+          </div>
+          <div id="price-holidays" role="tabpanel" aria-labelledby="price-holidays-tab" data-price-view-panel="holidays" hidden>
+            <section class="crm-settings-section" aria-labelledby="holidays-title">
+              <div class="crm-holiday-panel">
+                <div class="crm-holiday-panel__body">
+                  <h2 id="holidays-title">Sărbători anuale</h2>
+                  <p class="crm-note">Sărbătorile se repetă în fiecare an la aceeași dată. Pentru sărbători cu dată variabilă (Paște) creează o perioadă specială cu „Toate nopțile la tarif de weekend”.</p>
+                  <div class="crm-holiday-list" data-holiday-list></div>
+                </div>
+                <form class="crm-holiday-form" data-add-holiday-form>
+                  <div><h3>Adaugă zi</h3><p class="crm-note">Alege doar ziua și luna.</p></div>
+                  <div class="crm-holiday-form__row">
+                    <label class="crm-field"><span>Zi</span><input type="number" min="1" max="31" step="1" placeholder="30" data-holiday-day required></label>
+                    <label class="crm-field"><span>Lună</span><select data-holiday-month required>
+                      <option value="">Selectează luna</option>
+                      <option value="1">Ianuarie</option><option value="2">Februarie</option><option value="3">Martie</option><option value="4">Aprilie</option><option value="5">Mai</option><option value="6">Iunie</option>
+                      <option value="7">Iulie</option><option value="8">August</option><option value="9">Septembrie</option><option value="10">Octombrie</option><option value="11">Noiembrie</option><option value="12">Decembrie</option>
+                    </select></label>
+                    <label class="crm-field"><span>Etichetă (opțional)</span><input type="text" placeholder="Ex: Ziua Independenței" data-holiday-label></label>
+                    <button class="crm-button crm-button--primary" type="submit">Adaugă zi</button>
+                  </div>
+                </form>
+                <p class="crm-price-dialog__error" data-holiday-error role="alert" hidden></p>
+              </div>
+            </section>
           </div>
         </div>
-        <div data-price-view-panel="edit">
-        <div class="crm-settings-grid crm-pricing-layout">
-          <section class="crm-settings-section crm-pricing-card" aria-labelledby="price-table-title">
-            <h2 id="price-table-title">Prețuri active</h2>
-            <div class="crm-price-table" data-pricing-table></div>
-            <label class="crm-field crm-field--inline crm-price-effective">
-              <span>Data intrării în vigoare</span>
-              <input type="date" data-price-effective-from>
-            </label>
-            <button class="crm-button crm-button--primary crm-button--block" type="button" data-save-prices>Salvează prețuri</button>
-            <p class="crm-note">Rezervările existente nu vor fi afectate de modificări de preț.</p>
-          </section>
-          <section class="crm-settings-section crm-pricing-card crm-pricing-card--holidays" aria-labelledby="holidays-title">
-            <div class="crm-holiday-panel">
-              <div class="crm-holiday-panel__body">
-                <h2 id="holidays-title">Zile de sărbătoare</h2>
-                <p class="crm-note">Adaugă zile de sărbătoare pentru a aplica tarifele de weekend / sărbătoare. Zilele se aplică în fiecare an până sunt șterse.</p>
-                <div class="crm-holiday-list" data-holiday-list></div>
+        <dialog class="crm-dialog crm-price-dialog" data-price-dialog aria-labelledby="price-dialog-title">
+          <div class="crm-dialog__panel">
+            <div class="crm-dialog__head"><h2 id="price-dialog-title" data-price-title>Perioadă specială</h2></div>
+            <form method="dialog" data-price-editor novalidate>
+              <fieldset data-price-fields></fieldset>
+              <div class="crm-dialog-actions">
+                <button class="crm-button" type="button" data-price-cancel>Anulează</button>
+                <button class="crm-button crm-button--primary" type="submit" data-price-submit>Verifică și salvează</button>
               </div>
-              <form class="crm-holiday-form" data-add-holiday-form>
-                <div>
-                  <h3>Adaugă zi</h3>
-                  <p class="crm-note">Alege doar ziua și luna.</p>
-                </div>
-                <div class="crm-holiday-form__row">
-                  <label class="crm-field">
-                    <span>Zi</span>
-                    <input type="number" min="1" max="31" placeholder="30" data-holiday-day>
-                  </label>
-                  <label class="crm-field">
-                    <span>Lună</span>
-                    <select data-holiday-month>
-                      <option value="">Selectează luna</option>
-                      <option value="1">Ianuarie</option>
-                      <option value="2">Februarie</option>
-                      <option value="3">Martie</option>
-                      <option value="4">Aprilie</option>
-                      <option value="5">Mai</option>
-                      <option value="6">Iunie</option>
-                      <option value="7">Iulie</option>
-                      <option value="8">August</option>
-                      <option value="9">Septembrie</option>
-                      <option value="10">Octombrie</option>
-                      <option value="11">Noiembrie</option>
-                      <option value="12">Decembrie</option>
-                    </select>
-                  </label>
-                  <label class="crm-field">
-                    <span>Etichetă (opțional)</span>
-                    <input type="text" placeholder="Ex: Paște, Ziua Independenței" data-holiday-label>
-                  </label>
-                  <button class="crm-button crm-button--primary" type="submit">Adaugă zi</button>
-                </div>
-              </form>
+            </form>
+            <div class="crm-price-dialog__review" data-price-review hidden>
+              <div data-price-review-body></div>
+              <div class="crm-dialog-actions">
+                <button class="crm-button" type="button" data-price-back>Înapoi la editare</button>
+                <button class="crm-button crm-button--primary" type="button" data-price-confirm>Confirmă salvarea</button>
+              </div>
             </div>
-          </section>
-        </div>
-        </div>
-        <div data-price-view-panel="schedule" hidden>
-          <section class="crm-settings-section crm-pricing-card crm-price-schedule-card" aria-labelledby="price-schedule-title">
-            <h2 id="price-schedule-title">Program tarife</h2>
-            <p class="crm-note">Fiecare perioadă arată tarifele în vigoare până când o modificare programată le înlocuiește. Rezervările existente păstrează tariful de la momentul creării.</p>
-            <div class="crm-price-schedule" data-price-schedule></div>
-          </section>
-        </div>
+            <p class="crm-price-dialog__error" data-price-error role="alert" hidden></p>
+          </div>
+        </dialog>
       </section>
 
       <section class="crm-panel" data-panel="probleme" aria-labelledby="probleme-title">
@@ -1131,22 +1134,22 @@
       </section>
     </main>
 
-    <script src="../js/vendor/supabase.js?v=2026092901"></script>
-    <script src="../js/supabase-config.js?v=2026092901"></script>
-    <script src="../js/supabase.js?v=2026092901"></script>
-    <script src="../js/pricing.js?v=2026092901"></script>
-    <script src="../js/calendar.js?v=2026092901"></script>
-    <script src="js/crm-calendar.js?v=2026092901"></script>
-    <script src="js/crm-sidebar.js?v=2026092901"></script>
-    <script src="js/crm-dashboard.js?v=2026092901"></script>
-    <script src="js/crm-finance.js?v=2026092901"></script>
-    <script src="js/crm-daily.js?v=2026092901"></script>
-    <script src="js/crm-towels.js?v=2026092901"></script>
-    <script src="js/crm-photos.js?v=2026092901"></script>
-    <script src="js/crm-pricing.js?v=2026092901"></script>
-    <script src="js/crm-complaints.js?v=2026092901"></script>
-    <script src="js/crm-payment-links.js?v=2026092901"></script>
-    <script src="js/crm-auth.js?v=2026092901"></script>
-    <script src="js/crm-app.js?v=2026092901"></script>
+    <script src="../js/vendor/supabase.js?v=2026111301"></script>
+    <script src="../js/supabase-config.js?v=2026111301"></script>
+    <script src="../js/supabase.js?v=2026111301"></script>
+    <script src="../js/pricing.js?v=2026111301"></script>
+    <script src="../js/calendar.js?v=2026111301"></script>
+    <script src="js/crm-calendar.js?v=2026111301"></script>
+    <script src="js/crm-sidebar.js?v=2026111301"></script>
+    <script src="js/crm-dashboard.js?v=2026111301"></script>
+    <script src="js/crm-finance.js?v=2026111301"></script>
+    <script src="js/crm-daily.js?v=2026111301"></script>
+    <script src="js/crm-towels.js?v=2026111301"></script>
+    <script src="js/crm-photos.js?v=2026111301"></script>
+    <script src="js/crm-pricing.js?v=2026111301"></script>
+    <script src="js/crm-complaints.js?v=2026111301"></script>
+    <script src="js/crm-payment-links.js?v=2026111301"></script>
+    <script src="js/crm-auth.js?v=2026111301"></script>
+    <script src="js/crm-app.js?v=2026111301"></script>
   </body>
 </html>

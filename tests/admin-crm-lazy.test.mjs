@@ -107,7 +107,7 @@ function appHarness(role, hash = '') {
     ...modules,
   });
   return {
-    sandbox, session, calls, channels, buttons, panels, events,
+    sandbox, session, calls, channels, buttons, panels, events, label,
     login: async () => { session.resolve({ role, client: {}, session: {} }); await flush(); },
     click: (tab) => buttons[tabs.indexOf(tab)].fire('click'),
     active: () => panels.find((panel) => panel.classList.contains('is-active'))?.dataset.panel,
@@ -119,6 +119,8 @@ function dashboardHarness(readOnly = false) {
   const calls = [];
   const scans = [];
   const realtimeTimers = [];
+  const events = new Map();
+  const broadcasts = [];
   const controls = new Map([
     ['[data-panel="dashboard"]', element()],
     ['[data-reservation-calendar]', element()],
@@ -163,14 +165,17 @@ function dashboardHarness(readOnly = false) {
     document: {
       querySelector: (selector) => controls.get(selector) || null,
       querySelectorAll: () => [],
-      addEventListener() {},
+      addEventListener(name, callback) { events.set(name, callback); },
+    },
+    BroadcastChannel: class {
+      constructor(name) { this.name = name; broadcasts.push(this); }
     },
     EcoVilaCrmCalendar: loadModule('admin/js/crm-calendar.js', { EcoVilaPricing: pricing }).EcoVilaCrmCalendar,
     EcoVilaSupabase: helpers,
     EcoVilaCrmSidebar: { init(_context, dashboardState) { state = dashboardState; } },
   });
   sandbox.EcoVilaCrmDashboard.init({ client, permissions: { dashboardReadOnly: readOnly }, setAlert() {}, formatDate: String });
-  return { sandbox, controls, callbacks, calls, scans, realtimeTimers, get state() { return state; } };
+  return { sandbox, controls, callbacks, calls, scans, realtimeTimers, events, broadcasts, get state() { return state; } };
 }
 
 describe('CRM lazy tabs and add availability', () => {
@@ -211,6 +216,54 @@ describe('CRM lazy tabs and add availability', () => {
     assert.equal(angela.sandbox.location.hash, '');
   });
 
+  it('lands SPA on Ștergare, shows only Ștergare + Probleme, and clamps every other tab there', async () => {
+    const spa = appHarness('spa', '#finance');
+    await spa.login();
+    assert.equal(spa.active(), 'towels');
+    assert.equal(spa.label.textContent, 'SPA');
+    assert.deepEqual(
+      spa.buttons.filter((button) => !button.hidden).map((button) => button.dataset.tab),
+      ['towels', 'probleme'],
+    );
+    assert.deepEqual(spa.calls, ['probleme:init', 'towels:init']);
+    assert.deepEqual(spa.channels, ['complaints']);
+    // The landing tab keeps a clean URL, like the dashboard does for Diana.
+    assert.equal(spa.sandbox.location.hash, '');
+
+    spa.click('probleme');
+    assert.equal(spa.active(), 'probleme');
+    assert.equal(spa.sandbox.location.hash, '#probleme');
+
+    spa.sandbox.location.hash = '#dashboard';
+    spa.events.get('hashchange')();
+    assert.equal(spa.active(), 'towels');
+    assert.equal(spa.sandbox.location.hash, '');
+
+    for (const tab of ['dashboard', 'finance', 'payment-links', 'daily', 'photos', 'pricing']) {
+      spa.click(tab);
+      assert.equal(spa.active(), 'towels', `${tab} must clamp to Ștergare`);
+    }
+    assert.equal(
+      spa.calls.some((call) => /^(dashboard|finance|payment-links|daily|photos|pricing):/.test(call)),
+      false,
+      'no hidden module may start for SPA',
+    );
+  });
+
+  it('labels each staff role and skips the Probleme badge for a role without that tab', async () => {
+    const diana = appHarness('diana');
+    await diana.login();
+    assert.equal(diana.label.textContent, 'Diana');
+
+    const angela = appHarness('angela');
+    await angela.login();
+    assert.equal(angela.label.textContent, 'Angela');
+
+    const app = fs.readFileSync(path.join(root, 'admin/js/crm-app.js'), 'utf8');
+    assert.match(app, /if \(isTabAllowed\('probleme'\)\) \{\s+root\.EcoVilaCrmComplaints\?\.init\?\.\(context\);/);
+    assert.match(app, /dashboardReadOnly: sessionState\.role !== 'diana'/);
+  });
+
   it('opens Probleme from a click and a deep link without reinitialising its badge channel', async () => {
     const clicked = appHarness('diana');
     await clicked.login();
@@ -225,12 +278,12 @@ describe('CRM lazy tabs and add availability', () => {
     assert.deepEqual(linked.calls, ['probleme:init', 'probleme:show']);
   });
 
-  it('initialises remaining tabs once and preserves photos/pricing on re-entry', async () => {
+  it('initialises remaining tabs once, refreshes pricing on re-entry and preserves photos', async () => {
     const app = appHarness('diana');
     await app.login();
     const cases = [
       ['daily', 'show', 1], ['towels', 'show', 1], ['payment-links', 'show', 1],
-      ['photos', 'refresh', 0], ['pricing', 'refresh', 0],
+      ['photos', 'refresh', 0], ['pricing', 'show', 1],
     ];
     for (const [tab, refresh, expectedCalls] of cases) {
       app.click(tab);
@@ -291,6 +344,34 @@ describe('CRM lazy tabs and add availability', () => {
     await flush();
     assert.equal(dashboard.state.needsReloadOnActivate, false);
     assert.ok(dashboard.calls.length > before);
+  });
+
+  it('refreshes dashboard quotes on local and cross-tab pricing changes and defers hidden reads', async () => {
+    const dashboard = dashboardHarness();
+    await flush();
+    let before = dashboard.calls.length;
+    dashboard.events.get('ecovila:pricing-changed')();
+    await flush();
+    assert.ok(dashboard.calls.length > before, 'visible local change reloads');
+    const channel = dashboard.broadcasts.find((item) => item.name === 'ecovila-pricing');
+    assert.ok(channel);
+    before = dashboard.calls.length;
+    channel.onmessage({ data: { type: 'changed' } });
+    await flush();
+    assert.ok(dashboard.calls.length > before, 'visible cross-tab change reloads');
+    const panel = dashboard.controls.get('[data-panel="dashboard"]');
+    panel.classList.remove('is-active');
+    before = dashboard.calls.length;
+    for (const notify of [() => dashboard.events.get('ecovila:pricing-changed')(), () => channel.onmessage({ data: { type: 'changed' } })]) {
+      dashboard.state.needsReloadOnActivate = false;
+      notify();
+      assert.equal(dashboard.state.needsReloadOnActivate, true);
+      assert.equal(dashboard.calls.length, before, 'hidden change makes no requests');
+    }
+    panel.classList.add('is-active');
+    dashboard.sandbox.EcoVilaCrmDashboard.showPanel();
+    await flush();
+    assert.ok(dashboard.calls.length > before, 'return reloads stale quotes');
   });
 
   it('defers an active dashboard realtime event if the user switches tabs during its debounce', async () => {

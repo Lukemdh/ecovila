@@ -44,6 +44,10 @@ High / Medium / Low.
 | B-35 | Saving a paid Daily repricing reports an uncollected supplement as historical income | High | Open |
 | B-36 | Finance refund reads silently swallow errors and under-report returned money | Medium | Open |
 | B-37 | Difference-link reads sent every visible reservation id in one URL (400 on a busy calendar) | High | Fixed |
+| B-50 | Old Prețuri editor allowed infinite high-season rate leak past 08.03.2027 | High | Data fixed 2026-11-12; root cause addressed by ADR-120 (pending) |
+| B-51 | Checkout price-guard 409 shows generic error and resends stale quote from localStorage | Medium | Open |
+| B-52 | CRM add-reservation can use stale tiers across devices or browser profiles | Medium | Open |
+| B-53 | Unpaged ascending read in fetchPricingTiers drops newest prices if rows exceed 1000 | Low (latent) | Open |
 | B-54 | MAIB refund error answer (2xx, `errors`, no `ok`) recorded as a succeeded refund | High | Fixed — LIVE 2026-11-26 (ADR-121) |
 | B-55 | Failed add-guests difference refunds are retried with no staff alert, age bound or ordering | Medium | Open |
 | B-56 | `maib-refund` has no `payment.status === 'refunded'` preflight | Low | Open |
@@ -812,7 +816,7 @@ grep for siblings.
 
 **Fix (ADR-117).** Time-sensitive fixtures derive dates from one `Date.now()` capture with business-rule margins and valid link/attempt timelines, or pin today through `EcoVilaPricing.todayISO`. Both time-gated payment-link tests assert the MAIB checkout lookup was requested. No production code, business rule or assertion was weakened.
 
-**Verification.** `npm test` passes 491 Node + 232 Deno tests. Both suites passed with a shifted `Date` hourly over 48 h, daily from −60 to +400 days, and at +1,000, +3,650 and +27,000 days (0 failures); before the fix, 5 Deno tests failed on 2026-09-30, 1 Node test would fail from 2026-10-01, and 7 Deno + 2 Node failed at +27,000 days.
+**Verification.** `npm test` passed both suites. Both suites passed with a shifted `Date` hourly over 48 h, daily from −60 to +400 days, and at +1,000, +3,650 and +27,000 days (0 failures); before the fix, 5 Deno tests failed on 2026-09-30, 1 Node test would fail from 2026-10-01, and 7 Deno + 2 Node failed at +27,000 days.
 
 **Status.** Fixed 2026-09-30; test-only, nothing to deploy.
 
@@ -836,9 +840,58 @@ grep for siblings.
 
 **Audit.** `deno info --json` over all 28 Deno test files, literal dynamic imports included, loads 61 local modules. The only function-directory modules among them are the five guarded entrypoints and `backfill-review-requests/selection.ts`, which has no listener; no `_shared/` or test module calls `Deno.serve` or `Deno.listen`. Of the 32 entrypoints only those five export anything; the other 27 call `Deno.serve` unguarded, export nothing, and no test imports them.
 
-**Verification.** Before: in each of three concurrent pairs one run failed and the other passed 232/232; a foreign process holding the port also caused the failure. After: five concurrent pairs passed 10/10, four concurrent runs passed 4/4, and the suite passed 232/232 without `--allow-net`. With the guard removed again in a scratch copy, the new task failed on each of three single runs (`NotCapable` at `:626`, `FAILED | 222 passed | 1 failed`). A local main-module smoke returned identical OPTIONS and GET responses before and after. `npm test` passes 491 Node + 232 Deno; `deno fmt --check` and `deno lint` pass; `deno check` shows only the five B-48 errors, unchanged.
+**Verification.** Before: in each of three concurrent pairs one run failed and the other passed 232/232; a foreign process holding the port also caused the failure. After: five concurrent pairs passed 10/10, four concurrent runs passed 4/4, and the suite passed 232/232 without `--allow-net`. With the guard removed again in a scratch copy, the new task failed on each of three single runs (`NotCapable` at `:626`, `FAILED | 222 passed | 1 failed`). A local main-module smoke returned identical OPTIONS and GET responses before and after. `npm test` passed both suites; `deno fmt --check` and `deno lint` pass; `deno check` shows only the five B-48 errors, unchanged.
 
 **Status.** Fixed; committed and pushed to main on 2026-10-01 after owner sign-off. The failure affected only test runs, with no guest impact. Not deployed; production behavior is identical, and the change rides the next routine `reservation-cancel` redeploy. Afterward, check that an OPTIONS preflight with `Origin: https://ecovila.md` returns 200 and `Access-Control-Allow-Origin: https://ecovila.md`; roll back if it does not.
+
+---
+
+### B-50 — Old Prețuri editor allowed infinite high-season rate leak past 08.03.2027 (High) — Data fixed 2026-11-12; root cause addressed by ADR-120 (pending)
+
+**Incident.** On 2026-11-11 evening (Chisinau time 20:06–22:58), a receptionist entered seasonal pricing for 28.02–08.03.2027 in the old Prețuri editor by saving one `effective_from` per day, believing each save priced only that single calendar date. Because `pricing_tiers` had no end dates, no delete mechanism, and the UI always displayed today's prices, the high-season tariffs (adult 1500 weekday / 1800 weekend / 1250 for 2+ nights, kid 650) took effect for every night from 08.03.2027 onward indefinitely. Guests can book 210 days ahead.
+
+**Impact.** No booking was affected: all reservations with nights in 2027 were staff-created prior to 11.11.
+
+**Emergency data fix.** On 2026-11-12, with owner approval, the team lead inserted six rows effective 2027-03-09, an exact copy of the 2027-01-16 standard set (1300 / 1550 weekend / 1100 for 2+ nights, kid 600), and verified it with `js/pricing.js` against the live rows. Undo = delete the rows effective 2027-03-09.
+
+**Root cause fix (ADR-120).** Model pricing as periods (`base` permanent vs `temporary` up to 366 nights) instead of raw open-ended boundaries. `pricing_tiers` becomes a compiled projection for dates >= business day. The CRM requires a dry-run review before period saves and archives; holiday additions and deletions execute directly without review. `pricing_schedule_apply` enforces the divergence guard but accepts direct commits with `p_dry_run = false` without requiring a preceding dry run.
+
+**Status.** Data fixed 2026-11-12; root cause addressed by ADR-120 (code written; migration APPLIED to production 2026-11-12 23:03 (Chisinau) after the owner's go-ahead, recorded with `migration repair` (live DB verified: 126 price rows unchanged, 7 periods, revision 1, no divergence, public reads and quotes unchanged, anon writes refused); admin/ + css/crm.css upload to TopHost PENDING (6 files differ from live: admin/dashboard.html, admin/index.html, admin/js/crm-app.js, admin/js/crm-dashboard.js, admin/js/crm-pricing.js, css/crm.css). Until it lands, the old CRM price editor cannot save (safe refusal)).
+
+---
+
+### B-51 — Checkout shows generic errorCreate on price-guard 409 and resends stale quote (Medium) — Open
+
+**Cause.** In `js/checkout.js` (~line 881), when `create-reservation` rejects a booking with HTTP 409 due to a price mismatch (`pricingGuard.ts`), checkout catches the response and displays the generic `errorCreate` localized message rather than explaining that prices have changed. Furthermore, the quote total is retrieved from `localStorage`, so pressing "refresh" or resubmitting simply re-sends the stale total, repeatedly failing with 409.
+
+**Impact.** A guest booking across a price change cannot complete checkout until their localStorage quote is invalidated or recomputed.
+
+**Status.** Open (pre-existing, found during ADR-120 review; NOT fixed by ADR-120).
+
+---
+
+### B-52 — CRM add-reservation can use stale tiers across devices or browser profiles (Medium) — Open
+
+**Cause.** In `admin/js/crm-sidebar.js` (`calculateStaffTotal` and `buildStaffReservationRows`), the staff reservation total is computed using the dashboard's cached `pricing_tiers` snapshot. ADR-120 refreshes dashboard tiers after local `CustomEvent('ecovila:pricing-changed')` events and `BroadcastChannel('ecovila-pricing')` notifications within the same browser profile, deferring hidden dashboards until activation. One pricing change triggers at most one dashboard reload. Other devices or browser profiles receive no such notification and can retain stale tiers until another reload, allowing a direct staff reservation insert with an old total.
+
+**Impact.** Price changes on one device or browser profile do not immediately update open CRM dashboards on other devices or profiles until refreshed.
+
+**Status.** Open across devices or browser profiles (pre-existing, found during ADR-120 review). ADR-120 addresses refreshes within the same browser profile.
+
+---
+
+### B-53 — Unpaged ascending reads in fetchPricingTiers drop newest prices if rows exceed 1000 (Low, latent) — Open
+
+**Cause.** `fetchPricingTiers` in `js/supabase.js` and `fetchPricingTiers` in `supabase/functions/_shared/pricingGuard.ts` both use `.select('nights_tier, day_type, adult_price, kid_price, effective_from, created_at').order('effective_from', { ascending: true })` without pagination. Past ~1000 rows, PostgREST default page limits would silently truncate the newest, future prices on both client and server sides. Currently, `pricing_tiers` has 126 rows (21 distinct dates × 6 rows), and the ADR-120 compiler minimizes future rows by emitting boundaries only when matrices differ. However, table growth over several years without pruning could cross the 1000-row cap.
+
+**Relation.** Sibling of B-46 and B-43 (the 1000-row unpaginated PostgREST read truncation defect class).
+
+**Status.** Open (latent, found during ADR-120 review; NOT fixed by ADR-120).
+
+---
+
+### Note on pending admin/ uploads (ADR-119 & ADR-120)
+The ADR-119 `admin/` upload (SPA CRM login) is still pending on TopHost. The upcoming ADR-120 admin upload (asset token `?v=2026111301`) will ship the ADR-119 frontend changes together with ADR-120.
 
 ---
 

@@ -117,7 +117,7 @@ One canonical command runs both suites from the repository root:
 
 ```sh
 npm test
-# → 491 Node + 232 Deno tests, all passing (2026-09-30)
+# → 544 Node + 232 Deno tests, all passing (2026-11-12); the opt-in PGlite SQL suite is separate.
 ```
 
 The suites can also be run independently.
@@ -127,7 +127,7 @@ The suites can also be run independently.
 # from the repository root
 npm run test:node
 # equivalent: node --test 'tests/**/*.test.mjs'
-# → 491 tests, all passing (2026-09-30)
+# → 544 tests, all passing
 ```
 
 **Edge Function tests (Deno):**
@@ -141,6 +141,13 @@ The task runs `deno test --allow-env --allow-read=../migrations tests`;
 backend test files are named `*.test.ts` so Deno discovers them from the `tests`
 directory.
 As of B-49 (2026-09-30), nothing a Deno test imports opens a listener, so several runs can execute at once on one machine. The task grants no network permission, so a test that opens a listener or reaches the network fails on every run.
+
+**SQL / ADR-120 pricing periods suite (PGlite):**
+```sh
+# Opt-in SQL suite for ADR-120 pricing periods (isolated PGlite harness; not run by default npm test):
+PGLITE_MODULE=<path to @electric-sql/pglite dist/index.js> node --test tests/sql/pricing-periods.sql-test.mjs
+```
+16 scenarios, all passing. Runs only when `PGLITE_MODULE` points to a PGlite ESM entrypoint (skipped cleanly otherwise; intentionally not matched by the default `tests/**/*.test.mjs` glob). Harness initializes isolated DB roles, applies migration `20261113120000_pricing_periods.sql`, tests rollback `20261113_pricing_periods_rollback.sql`, divergence checks, and compares quotes directly against the real booking engine `js/pricing.js`.
 
 **Typecheck (Deno):**
 ```sh
@@ -181,6 +188,23 @@ See `docs/production-readiness-audit.md` for the full pre-production scan.
 ---
 
 ## Deployment
+
+### 2026-11-13 ADR-120 pricing periods rollout
+
+**Status:** code written; migration APPLIED to production 2026-11-12 23:03 (Chisinau) after the owner's go-ahead, recorded with `migration repair` (live DB verified: 126 price rows unchanged, 7 periods, revision 1, no divergence, public reads and quotes unchanged, anon writes refused); admin/ + css/crm.css upload to TopHost PENDING (6 files differ from live: admin/dashboard.html, admin/index.html, admin/js/crm-app.js, admin/js/crm-dashboard.js, admin/js/crm-pricing.js, css/crm.css). Until it lands, the old CRM price editor cannot save (safe refusal).
+
+**Deploy order:**
+1. Owner sign-off.
+2. Run the production dry run (migration inside a rolled-back transaction, then snapshot/dry-run/apply as `diana`, and refusals for `angela`, `spa`, and direct writes) — done 2026-11-12, passed, production verified unchanged.
+3. Apply migration `supabase/migrations/20261113120000_pricing_periods.sql` in one transaction outside business hours:
+   ```sh
+   supabase db query --linked -f supabase/migrations/20261113120000_pricing_periods.sql
+   supabase migration repair --status applied 20261113120000 --linked
+   ```
+   ⚠️ **Never run `supabase db push`** (ADR-023).
+4. Upload static assets to TopHost: `css/crm.css` and `admin/` (assets before HTML, stamped `?v=2026111301`). Note: this upload also ships the pending ADR-119 SPA CRM frontend (`?v=2026111001` changes rolled into this version). Public pages remain untouched.
+5. Diana reloads the CRM and performs smoke test with a dry run only.
+6. **Manual SQL rule:** manual SQL must never write `pricing_tiers` directly anymore (the divergence guard blocks CRM saves until resynced); to change prices by hand, insert/update periods and recompile as postgres.
 
 ### 2026-09-29 performance batch (ADR-114/115/116)
 

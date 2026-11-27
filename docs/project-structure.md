@@ -78,7 +78,7 @@ ecovila/
 │       ├── crm-daily.js        # Reception totals + guarded repricing for bound differences
 │       ├── crm-towels.js       # Towel/daily guest counts tab
 │       ├── crm-photos.js       # Photo draft/publish to public galleries
-│       └── crm-pricing.js      # Pricing tiers + holidays editor
+│       └── crm-pricing.js      # Pricing periods editor ("Perioade", "Verifică un sejur", "Sărbători anuale") + dry-run review (ADR-120)
 │
 ├── scripts/
 │   └── prepare-tophost-upload.mjs # cPanel-safe static upload folder builder
@@ -86,12 +86,14 @@ ecovila/
 ├── tests/                      # Node node:test contract/unit suites (*.test.mjs)
 │   ├── admin-crm-lazy.test.mjs  # ADR-116 tab lifecycle and add-form availability
 │   ├── rls-role-helper-initplan.test.mjs # ADR-114/115 migration and runbook parity
+│   ├── pricing-periods-migration.test.mjs # ADR-120 migration security and structure contract
+│   ├── sql/pricing-periods.sql-test.mjs # ADR-120 opt-in PGlite SQL suite (divergence, RPCs, parity)
 │   └── fixtures/live-rls-policies-2026-09-29.json # Live policy snapshot for parity
 │
 ├── supabase/
 │   ├── config.toml             # Per-function verify_jwt settings
-│   ├── migrations/             # timestamped SQL migrations, including pending ADR-114/115
-│   ├── ops/                    # One-off ADR-114 reclaim and ADR-115 rollback runbooks
+│   ├── migrations/             # timestamped SQL migrations, including pending ADR-120 pricing_periods
+│   ├── ops/                    # Operational SQL & rollbacks: ADR-114 reclaim, ADR-115 & ADR-120 rollbacks
 │   └── functions/              # Deno/TypeScript Edge Functions
 │       ├── deno.json, import_map.json, deno.lock
 │       ├── _shared/            # cors, env, http, maib, notifications, paymentLinks (ADR-106/107),
@@ -137,7 +139,7 @@ ecovila/
 | `plata.html` + `js/plata.js` | Payment-link UI and controller shared by standalone and accommodation-difference links: status polling, MIA QR rendering, card checkout redirect. |
 | `js/pricing.js` | Pure pricing/billing/date engine. Shared by frontend + CRM + Node tests. |
 | `js/calendar.js` | Shared calendar/date logic (booking page + CRM calendar). |
-| `js/supabase.js` | All DB reads/writes and Edge Function calls from the browser, including staff Maib refund and payment link calls. |
+| `js/supabase.js` | Shared browser data helpers, including staff Maib refund and payment link calls. ADR-120's `crm-pricing.js` calls pricing RPCs and performs paginated reservation-impact reads directly through the client. |
 | `js/supabase-config.js` | Supabase URL + public anon key (frozen object). |
 | `js/tracking-config.js`, `js/tracking.js` | Public tracking config and consent-gated Meta/Google/event-id tracking. |
 | `js/translations.js` | RO/RU/EN string tables consumed via `data-i18n`. |
@@ -145,6 +147,9 @@ ecovila/
 | `admin/js/crm-app.js` | CRM bootstrap: session gate, tab wiring, module init with shared context. |
 | `tests/admin-crm-lazy.test.mjs` | ADR-116 lifecycle, realtime deferral, navigation-only reload and fail-closed add-form coverage. |
 | `tests/rls-role-helper-initplan.test.mjs` / `tests/fixtures/` | ADR-114/115 SQL safeguards and live-policy parity fixture. |
+| `tests/sql/pricing-periods.sql-test.mjs` | Opt-in PGlite SQL test suite for ADR-120 (runs with `PGLITE_MODULE`): migration, rollback, divergence guard, RPCs, and real engine parity against `js/pricing.js`. |
+| `tests/pricing-periods-migration.test.mjs` | Node contract tests asserting ADR-120 migration structure, security definer rules, and policy constraints. |
+| `admin/js/crm-pricing.js` | ADR-120 Prețuri module: sub-views "Perioade", "Verifică un sejur", "Sărbători anuale", dry-run reviews before period saves and archives, direct holiday additions/deletions without review, stay quote checker, and cross-tab broadcasts. |
 | `admin/js/crm-payment-links.js` | Standalone payment links CRM module: creation form (MIA/card, expiry, label), recent links list, copy/open URL, revoke, record portal refund. |
 | `admin/js/crm-*.js` | One module per CRM concern. The dashboard owns the rolling calendar, single-card drag and multi-villa move picker, optional difference-link dialog (with unverified total indicator on read failures), cancellation preflight, and group reloads; Finance partitions standalone and bound links; Daily shows effective totals and refuses unsafe repricing (enforced by DB trigger). |
 | `supabase/functions/_shared/paymentLinks.ts` | Payment-link backend logic: status mapping, provider session minting, attempt claims/settlements, MAIB API integration, and outstanding accommodation-difference refund lookup/alerts based strictly on verified `paid_amount`. |
@@ -153,8 +158,8 @@ ecovila/
 | `supabase/functions/payment-link-public/` | Public rate-limited Edge Function for reading link status and lazily minting MAIB checkout / MIA QR payment attempts. |
 | `supabase/functions/reservation-accommodation-move/` | Diana-only Edge Function for validating one reservation move, invoking the atomic move/link RPC, returning the canonical payment URL, and sending the opt-in SMS best-effort. |
 | `supabase/functions/*/index.ts` | One HTTP entrypoint per Edge Function. |
-| `supabase/migrations/` | DB schema evolution; apply in filename order. ADR-107's `20260827120000_payment_link_reservation_binding.sql` requires `20260826120000_payment_links.sql` first. |
-| `supabase/ops/` | One-off operational SQL: ADR-114 bounded reclaim and ADR-115 rollback; not migration files. |
+| `supabase/migrations/` | DB schema evolution; apply in filename order. ADR-120's `20261113120000_pricing_periods.sql` is code-written and tested; migration APPLIED to production 2026-11-12 (live DB verified); admin/ + css/crm.css upload to TopHost PENDING. |
+| `supabase/ops/` | Operational SQL & rollbacks: ADR-114 bounded reclaim, ADR-115 rollback, and `20261113_pricing_periods_rollback.sql` (ADR-120 rollback restoring previous `pricing_tiers` RLS policy and dropping new objects). |
 | `supabase/config.toml` | Declares which functions require a verified JWT. |
 | `tests/*.test.mjs` | Node contract/behavior tests (require browser JS via CommonJS shim). |
 | `supabase/functions/tests/*.ts` | Deno unit tests for shared backend logic. |
@@ -177,8 +182,10 @@ file. HTML pages load scripts in dependency order via `<script>` tags (supabase-
 
 1. A page loads supabase-js (CDN) + `supabase-config.js` + `supabase.js`, establishing
    a browser Supabase client with the anon key.
-2. Read paths call public RPCs / RLS-guarded selects via `js/supabase.js`
+2. Shared browser data access normally uses `js/supabase.js`
    (`fetchRooms`, `fetchPricingTiers`, `fetchHolidays`, `fetchAvailabilityBlocks`, `fetchFinancePaymentLinks`, …).
+   ADR-120's `admin/js/crm-pricing.js` calls pricing RPCs and performs paginated reservation-impact
+   reads directly through the client.
 3. `js/pricing.js` computes billable guests and stay price client-side for display.
 4. Reservation mutations (create reservation, manage details, cash extension, cancel, refund, lookup) call Edge Functions through
    `js/supabase.js`, which enforce server-side rules, talk to Maib/SMS.md/Resend, and

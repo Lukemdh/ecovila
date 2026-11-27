@@ -809,9 +809,12 @@ from code/history during the Phase 0 audit, not from a contemporaneous decision 
 
 ### ADR-040 — CRM Prețuri gains a read-only "Program" sub-view showing price timeframes
 - **Date:** 2026-06-13.
+- **Status:** superseded by ADR-120 (pricing periods).
 - **Context:** `pricing_tiers` rows carry only an `effective_from`; each save snapshots all six
-  tier/day-type rows at one date and the newest row effective on/before a booking's creation
-  date wins (see project-overview "Pricing effective dates"). Staff could edit and see the
+  tier/day-type rows at one date. Each stay night uses the newest matching tier/day-type row
+  with `effective_from <=` that night's date; if none exists, the engine uses the earliest
+  matching row. Saving prices does not retroactively update reservation totals (see
+  project-overview "Pricing effective dates & periods"). Staff could edit and see the
   *currently active* tariffs (`activePricingRows` = newest set with `effective_from <= today`)
   but had no way to see **when** a scheduled future change takes over from the current one, or
   the date ranges any set of prices is in force. The dashboard markup even carried an unused
@@ -4609,7 +4612,7 @@ matters because the frontend upload to TopHost is a manual step.
 
 **Alternatives rejected.** Threading a clock through `handleCancelReservation` and `handleStatus` would change two deployed handler signatures purely for tests and diverge repo source from deployed code; preserving behavior would also require keeping each former `new Date()` read separate. No Edge Function handler currently takes a clock. A global fake `Date` could leak across async tests that already swap `fetch` and environment variables. Moving literals to a later year would repeat the failure.
 
-**Surface:** `supabase/functions/tests/paymentLinks.test.ts`, `supabase/functions/tests/guestCancellationHonesty.test.ts`, and `tests/admin-crm.test.mjs`. **Status:** committed and pushed to main with this entry; test-only, nothing to deploy. `npm test` passes 491 Node + 232 Deno. Both suites passed shifted-clock runs hourly over 48 h, daily from −60 to +400 days, and at +1,000, +3,650 and +27,000 days, with zero failures.
+**Surface:** `supabase/functions/tests/paymentLinks.test.ts`, `supabase/functions/tests/guestCancellationHonesty.test.ts`, and `tests/admin-crm.test.mjs`. **Status:** committed and pushed to main with this entry; test-only, nothing to deploy. `npm test` passed both suites. Both suites passed shifted-clock runs hourly over 48 h, daily from −60 to +400 days, and at +1,000, +3,650 and +27,000 days, with zero failures.
 
 ---
 
@@ -4623,7 +4626,90 @@ matters because the frontend upload to TopHost is a manual step.
 
 **Alternatives rejected.** A separate handler module changes more production code; a random port retains the import side effect and network need; a test-run lock treats the symptom; stubbing `Deno.serve` before the import is an order-dependent global mutation that hides the problem; guarding all 27 unimported entrypoints puts more deployed files ahead of production. The owner declined a Node contract test requiring exported entrypoints to carry this guard (2026-10-01): it misses side-effect-only imports, and the permission change already catches any import-time listener.
 
-**Surface:** `supabase/functions/reservation-cancel/index.ts:626` and the `test` task in `supabase/functions/deno.json`. **Status:** committed and pushed to main with this entry after owner sign-off on 2026-10-01; not deployed, it rides the next routine `reservation-cancel` redeploy. `npm test` passes 491 Node + 232 Deno; five concurrent pairs passed 10/10, four concurrent runs passed 4/4, and the Deno suite passed 232/232 without `--allow-net`.
+**Surface:** `supabase/functions/reservation-cancel/index.ts:626` and the `test` task in `supabase/functions/deno.json`. **Status:** committed and pushed to main with this entry after owner sign-off on 2026-10-01; not deployed, it rides the next routine `reservation-cancel` redeploy. `npm test` passed both suites; five concurrent pairs passed 10/10, four concurrent runs passed 4/4, and the Deno suite passed 232/232 without `--allow-net`.
+
+---
+
+### ADR-119 — SPA CRM login: Ștergare and Probleme only, enforced in RLS
+
+**Date:** 2026-11-10.
+
+**Problem.** The SPA attendant needs to count towels in the CRM and see guest complaints, without reaching reservations, finance, payment links, guest notes, photos or pricing. The only staff roles were `diana` (everything) and `angela` (read-only dashboard + daily + towels + Probleme).
+
+**Decision.** A third role, `spa`, with login `spa` (auth user `spa@crm.ecovila.local`, `app_metadata.role = 'spa'`, created 2026-11-10 via the admin API, id `26b09dd6-c09d-4815-af0b-298b22f96004`). `admin/js/crm-auth.js` lets `diana`, `angela` and `spa` in (`CRM_ROLES`) and signs any other role out. `admin/js/crm-app.js` gives `spa` the tabs `['towels', 'probleme']`; the first listed tab is now each role's landing tab (`defaultTab()`), so SPA opens on Ștergare and every other tab, hash or click clamps there (previously the clamp was hard-coded to the dashboard). The landing tab keeps a clean URL. The top-bar label comes from `ROLE_LABELS`; the Probleme badge starts at login only for roles that can open that tab; `dashboardReadOnly` is now "anyone but Diana" so a future role given the dashboard cannot manage it by default. **Server-side**, migration `20261110120000` adds eight separate "SPA …" policies, additive only: read `rooms` (the anon read policy does not cover logged-in users); read, add and update `crm_towel_counts` with `updated_by = auth.uid()` and no delete; read `complaints`, and update one only from `new` to `solved` with `solved_by = auth.uid()`; own `complaint_read_state` row; read `booking_failures` (the failed-bookings list on Probleme; no guest identity in it).
+
+**Why.** UI hiding alone is cosmetic (ADR-056). Every existing authenticated policy names `diana`/`angela` explicitly, storage policies are role-gated, every staff edge function uses a `requireStaffRole` allowlist that omits `spa`, and the SECURITY DEFINER RPCs that skip role checks are all guest-facing and already open to anon. So a new role starts with zero access, and the migration only has to grant what the two tabs use (audited live 2026-11-10). Separate policies mean withdrawing SPA is a matter of dropping them (`supabase/ops/20261110_crm_spa_role_rollback.sql`) without touching the other two roles.
+
+**Consequence.** SPA sees complaint text, guest first name and phone, inherent to the Probleme tab (Angela sees the same). Unlike Diana and Angela, SPA cannot reopen a solved complaint or solve one in someone else's name. A crafted API call could still change other complaint columns while solving one (a policy cannot compare old vs new per column; ADR-056 needed a trigger for that). Accepted for now as the UI never edits complaint content.
+
+**Surface:** `admin/js/crm-auth.js`, `admin/js/crm-app.js`, `admin/dashboard.html` + `admin/index.html` (asset token `?v=2026111001`, admin pages only), `supabase/migrations/20261110120000_crm_spa_role.sql`, `supabase/ops/20261110_crm_spa_role_rollback.sql`, `tests/admin-crm-lazy.test.mjs`, `tests/admin-crm.test.mjs`. **Status:** written; the auth user exists. The live CRM still rejects role `spa` and the live database grants it nothing until both remaining steps are done. **Deploy order (either order is safe):** with owner sign-off, apply the migration via `supabase db query --linked -f` after a rolled-back dry run that probes the `spa` JWT (towel upsert passes, delete is refused, reservations/guest notes read empty), then `supabase migration repair --status applied 20261110120000`; the owner uploads the `admin/` folder from `dist/tophost`.
+
+**DEPLOY STATUS — migration LIVE 2026-11-10; `admin/` upload pending** (supersedes the status line above). After owner sign-off, a dry run (migration body + `spa` JWT probe, aborted) and then the real apply via `supabase db query --linked -f`; ledger repaired (`20261110120000` applied, history aligned). Live: 8 SPA policies, 46 in total. Probe as `spa` against the live rules, rolled back: reads rooms 25, towel counts, complaints 16, booking failures 80; reservations, guest notes, payment links, daily statuses, photos, notification events and reservation changes all 0; towel upsert insert and update 1 row each, forged `updated_by` 42501, delete 0 rows; complaint solve as self 1 row, forged `solved_by` 42501, reopen 0 rows; own read state 1, another user's 42501; reservation and room updates 0 rows. (No complaint was open, so the probe reopened one inside the aborted transaction; complaints have no triggers.) Diana and Angela unchanged (rooms 25, towels 8, complaints 16, reservations 5,645 each). The login works once the owner uploads `admin/` (`?v=2026111001`).
+
+---
+
+### ADR-120 — Pricing periods: compiled projection, Diana-only RPCs, and Prețuri CRM rewrite
+
+**Date:** 2026-11-13 (decisions made 2026-11-12 following incident B-50).
+
+**Problem.** On 2026-11-11 evening (Chisinau time 20:06–22:58), a receptionist entered seasonal pricing for 28.02–08.03.2027 in the old Prețuri editor by saving one `effective_from` per day, believing each save priced only that specific day. Because `pricing_tiers` had no end date, no delete mechanism, and the UI always displayed today's prices, the high-season tariffs (adult 1500 weekday / 1800 weekend / 1250 for 2+ nights, kid 650) took effect for every night from 08.03.2027 onward indefinitely. Guests can book 210 days ahead. On 2026-11-12, with owner approval, the lead inserted six rows effective 2027-03-09, an exact copy of the 2027-01-16 standard set (1300 / 1550 weekend / 1100 for 2+ nights, kid 600), and verified it with `js/pricing.js` against the live rows. No booking was affected (all bookings with nights in 2027 were staff-created before 11.11). Undo = delete the rows effective 2027-03-09. Logged as bug B-50 (High) — data fixed 2026-11-12; root cause addressed by ADR-120 (pending).
+
+**Owner decisions (2026-11-12):**
+1. "3–8 March" means nights 3..8 inclusive, last departure 9 March.
+2. After a special period ends, the CURRENT standard resumes automatically (not a frozen historical copy).
+3. The 28 February–8 March 2027 schedule stays exactly as staff entered it (imported deterministically as five adjacent special periods spanning 2027-02-28–2027-03-08; staff may merge them later in the new UI).
+4. SQL is tested locally with PGlite 0.5.12 (scratchpad, not a repo dependency) plus one rolled-back dry run on production after sign-off.
+
+**Decision.**
+1. **Model periods, not raw date snapshots:**
+   - `base` = "Tarif standard" (permanent): applies from `first_night` until the next base period starts. `last_night` is NULL.
+   - `temporary` = "Perioadă specială": applies to nights `first_night`..`last_night` INCLUSIVE (up to 366 nights; native range GiST exclusion constraint prevents overlapping active temporary periods).
+   - Night resolution: covering active temporary wins; otherwise active base with greatest `first_night <= d`. When a temporary ends, the current underlying standard resumes.
+   - Every period carries all six rates: `nights_tier` (1, 2, 3+) × `day_type` (`weekday`, `holiday`), with `adult_price` (1..100000) and `kid_price` (0..100000).
+2. **`pricing_tiers` as a compiled projection:**
+   - The booking engine `js/pricing.js`, `supabase/functions/_shared/pricing.js`, `pricingGuard.ts`, all Edge Functions, and all public pages remain **UNCHANGED**.
+   - `public.pricing_tiers` remains what everyone reads; it becomes a COMPILED PROJECTION of active periods for dates >= the Europe/Chisinau business day (`cutoff` = `(clock_timestamp() at time zone 'Europe/Chisinau')::date`). Rows with `effective_from < cutoff` are immutable history and are never modified or deleted.
+   - New database tables: `public.pricing_periods`, `public.pricing_period_rates`, `public.pricing_schedule_state` (single-row revision tracking), and `public.pricing_schedule_log` (audit log of operations, revision, cutoff, actor, periods before/after, projection before). All four tables have RLS enabled, NO policies, and privileges revoked from `public`, `anon`, `authenticated`.
+   - `pricing_tiers` hardening: direct DML (`insert, update, delete, truncate`) is revoked from `anon` and `authenticated`. The old policy "CRM staff can manage pricing_tiers" is dropped; a SELECT-only policy "CRM staff can read pricing_tiers" is added for authenticated `diana` and `angela` (initplan form). Anon retains "Public can read pricing_tiers". Constraint `pricing_tiers_adult_price_positive check (adult_price > 0)` is added.
+   - **ADR-056 note:** in ADR-056 the owner had kept Angela's hidden write access to `pricing_tiers`; ADR-120 removes it as a side effect because the compiled projection must have a single writer. (Holidays retain the both-roles manage policy).
+3. **SECURITY DEFINER RPCs (Diana-only):**
+   - Two public RPCs with `set search_path = ''`, schema-qualified references, execute granted to authenticated, and gated strictly to `public.ecovila_app_role() = 'diana'` (errcode 42501; Angela, SPA, anon, or unauthorized users are denied):
+     - `public.pricing_schedule_snapshot()`: returns `{revision, cutoff, holidays_digest, periods:[...]}` built in a single query under READ COMMITTED.
+     - `public.pricing_schedule_apply(p_ops jsonb, p_expected_revision bigint, p_expected_cutoff date, p_expected_holidays_digest text, p_dry_run boolean)`: acquires `share row exclusive` lock on `pricing_tiers`, `pricing_periods`, `pricing_period_rates`, and row lock on `pricing_schedule_state`; validates optimistic revision, cutoff, and holidays digest; runs non-destructive divergence check (raises `schedule_diverged` if projection and periods disagree on any date >= cutoff); applies operations (`create`, `update`, `archive`), recompiles projection boundaries, logs audit entry, and bumps revision. If `p_dry_run = true`, rolls back all mutations via sentinel SQLSTATE `PDRY1` while returning calculated segments and changed ranges.
+     - Strict non-null checks on all parameters (`p_dry_run` NULL is rejected).
+     - Authorization failures use SQLSTATE `42501` with hint `not_allowed`; validation failures use `PT400`, and conflicts use `PT409`. Exceptions carry a Romanian staff message and machine `hint` (validation/conflict codes: `invalid_input`, `rates_invalid`, `date_in_past`, `date_too_far`, `period_too_long`, `period_not_found`, `period_started`, `period_completed`, `period_overlap`, `base_date_taken`, `revision_stale`, `cutoff_changed`, `holidays_changed`, `schedule_diverged`).
+     - `pricing_schedule_apply` accepts direct commits with `p_dry_run = false` without requiring a preceding dry run; mandatory period review is enforced by the CRM workflow.
+4. **Deterministic import & rollback:**
+   - Migration `20261113120000_pricing_periods.sql` imports existing rows without hardcoded dates. The live-data import creates one standard period (matrix in force on cutoff, 2026-11-02 STD) and six special periods: 2026-12-20–2027-01-15, 2027-02-28, 2027-03-01, 2027-03-02–05, 2027-03-06, and 2027-03-07–08. Asserts exact per-date equivalence for every date >= cutoff via divergence check before commit. Does not rewrite `pricing_tiers`. Initial state revision = 1.
+   - Rollback script `supabase/ops/20261113_pricing_periods_rollback.sql` restores old policy and grants, and drops new objects.
+5. **CRM UI rewrite (`admin/js/crm-pricing.js`, `admin/dashboard.html`, `css/crm.css`):**
+   - Panel header: "Prețuri", subtitle "Perioadele de preț și tarifele pe noapte. Prețurile se aplică fiecărei nopți după data ei."
+   - Sub-views (role=tablist): "Perioade" (default) · "Verifică un sejur" · "Sărbători anuale".
+   - "Perioade": active tariff card today, scheduled periods list, ongoing/future cards with rates and automatic fallback notes, collapsible completed periods `<details>`.
+   - Dialog modes: create-special, create-standard, edit (future), split (ongoing → change prices from today), end (ongoing special → change last night), archive.
+   - Period saves and archives require a dry-run review (`p_dry_run = true`) before confirmation (`p_dry_run = false`). Holiday additions and deletions execute directly without a dry-run review. The review displays changed rates and resumption notes, plus a positive count of overlapping, non-cancelled reservation rows when available. A failed count displays an unavailable message and does not block confirmation.
+   - "Verifică un sejur": test stays with accommodation type, dates, adults, kids ages, and units using `EcoVilaPricing.calculateStayPrice`.
+   - Cross-tab sync: dispatches `document.dispatchEvent(new CustomEvent('ecovila:pricing-changed'))` and `BroadcastChannel('ecovila-pricing').postMessage({type:'changed'})`. A change in another tab reloads the pricing snapshot. Dashboard tiers refresh when visible, with hidden dashboards deferred until activation and at most one dashboard reload per pricing change. Broadcasts reach only tabs within the same browser profile; other devices or profiles can retain stale tiers until another reload (B-52).
+   - Admin asset token stamped `?v=2026111301` (public pages unchanged).
+
+**Review fixes.** Server conflict details now open the conflicting period through "Deschide perioada". Cross-tab changes reload the snapshot, and each pricing change triggers at most one dashboard reload. The review diff shows only changed cells as "old → new"; single-night periods display as one date. Count copy uses Romanian plurals and "de", and the 1 March holiday eve displays "28 februarie (29 în anii bisecți)". Dialog scrolling/sticky footer, AA contrast, and focus rings were fixed in `css/crm.css`.
+
+**Verification.** `npm run test:node`: 544 tests, all passing. The separate, opt-in PGlite SQL suite: 16 scenarios, all passing. Production dry run PASSED on production 2026-11-12 (owner signed off on the code): the migration ran inside a rolled-back transaction; the import produced 1 standard + 6 special periods with zero mismatched nights through 2028-01-01; snapshot, dry run and an in-transaction apply worked as `diana` (revision 1→2, prices 30.04–02.05.2027 changed, standard resumed 03.05); `angela`, `spa` and direct `pricing_tiers` writes were refused (42501). Production was verified byte-identical afterwards (126 rows, same checksum, old policies, no new objects, migration not in the ledger).
+
+**Why.** Staff naturally think in periods ("3–8 March holiday season"), not unbounded future steps. Storing raw open-ended rows made accidental infinite price leaks almost inevitable. A compiled projection preserves complete compatibility with the existing, tested booking engine while establishing strict schema-level guarantees, audit logging, and dry-run safety.
+
+**Consequence.** `pricing_tiers` is strictly a compiled projection; direct manual SQL writes to `pricing_tiers` are prohibited (the divergence guard blocks CRM saves until resynced); to change prices by hand, insert/update periods and recompile as postgres. Angela can no longer write pricing rows. Pre-existing latent bugs B-51, B-52, B-53 were discovered during review and logged as open.
+
+**Surface:** `supabase/migrations/20261113120000_pricing_periods.sql`, `supabase/ops/20261113_pricing_periods_rollback.sql`, `tests/sql/pricing-periods.sql-test.mjs`, `tests/pricing-periods-migration.test.mjs`, `admin/js/crm-pricing.js`, `admin/dashboard.html`, `admin/index.html`, `admin/js/crm-app.js`, `admin/js/crm-dashboard.js`, `css/crm.css`, `tests/admin-crm.test.mjs`, `tests/admin-crm-pricing.test.mjs`, `tests/admin-crm-lazy.test.mjs`.
+
+**Status:** code written; migration APPLIED to production 2026-11-12 23:03 (Chisinau) after the owner's go-ahead, recorded with `migration repair` (live DB verified: 126 price rows unchanged, 7 periods, revision 1, no divergence, public reads and quotes unchanged, anon writes refused); admin/ + css/crm.css upload to TopHost PENDING (6 files differ from live: admin/dashboard.html, admin/index.html, admin/js/crm-app.js, admin/js/crm-dashboard.js, admin/js/crm-pricing.js, css/crm.css). Until it lands, the old CRM price editor cannot save (safe refusal).
+
+**Deploy order:**
+1. Owner sign-off.
+2. Run the locally validated production dry run: migration inside a rolled-back transaction, snapshot/dry-run/apply as `diana`, and refusals for `angela`, `spa`, and direct writes.
+3. Apply migration `20261113120000_pricing_periods.sql` in one transaction outside business hours via `supabase db query --linked -f` + `supabase migration repair --status applied 20261113120000` (never `supabase db push`, ADR-023).
+4. Upload `css/crm.css` and `admin/` (assets before HTML, `?v=2026111301`). Note: this upload also ships the pending ADR-119 SPA CRM frontend. Public pages remain untouched.
+5. Diana reloads CRM and performs smoke test with a dry run only.
 
 ---
 

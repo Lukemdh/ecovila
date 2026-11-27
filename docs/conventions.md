@@ -30,8 +30,9 @@ cleanup consistent with these. Update this file if a convention is deliberately 
 - Script load order matters (no bundler): CDN supabase-js → `supabase-config.js` →
   `supabase.js` → optional `tracking-config.js` / `tracking.js` → translations and
   feature scripts. Preserve dependency order when editing `<script>` tags.
-- All Supabase access from the browser goes through `js/supabase.js` helpers — do not
-  call the raw client from feature scripts. Pure pricing/date math lives in
+- Shared browser data access normally uses `js/supabase.js` helpers. ADR-120's
+  `admin/js/crm-pricing.js` calls pricing RPCs and performs paginated reservation-impact
+  reads directly through the client. Pure pricing/date math lives in
   `js/pricing.js`; keep it side-effect-free (it is unit-tested directly).
 - CRM tab modules initialise on first activation (except the complaints badge channel at
   login). Entry refreshes must read fresh data because hidden tabs skip realtime work.
@@ -50,6 +51,22 @@ cleanup consistent with these. Update this file if a convention is deliberately 
   read. On failure, show an unavailable/unverified state and block destructive
   repricing where the missing rows could change the decision; do not catch into `[]` or
   an empty `Map` that looks like verified zero.
+- In the CRM Prețuri module (`admin/js/crm-pricing.js`), user actions execute through sub-views
+  "Perioade", "Verifică un sejur", and "Sărbători anuale". Period saves and archives require a dry-run
+  review (`p_dry_run: true`) before confirmation (`p_dry_run: false`). Holiday additions and deletions
+  execute directly without a dry-run review. The review displays changed rates and a positive count
+  of overlapping, non-cancelled reservation rows when available. A failed count displays an unavailable
+  message and does not block confirmation. Any form modification while in review invalidates the review.
+  This is a CRM workflow requirement; `pricing_schedule_apply` accepts direct commits with
+  `p_dry_run = false` without requiring a preceding dry run.
+- After any committed pricing or holiday change, notify other components and open windows using
+  `document.dispatchEvent(new CustomEvent('ecovila:pricing-changed'))` and
+  `new BroadcastChannel('ecovila-pricing').postMessage({type:'changed'})`. The dashboard listens
+  to both and reloads if visible, or sets `needsReloadOnActivate = true`. One pricing change triggers
+  at most one dashboard reload. A change in another tab also reloads the pricing snapshot; broadcasts
+  reach only tabs within the same browser profile, not other devices or profiles.
+- Dates rendered in the CRM use UTC/pure string formatting (`toISODate`, `parseISODate`) to prevent
+  timezone shifting (ADR-055 rule: date-only values must never shift).
 - Guest-dossier notes (`guest_notes`, ADR-111) are keyed by phone AND/OR email and either match
   flags the guest; attention always outranks vip, and a tooltip preview must come from the newest
   note OF THE REPORTED SEVERITY, never the newest overall. The calendar flag may use neither a card
@@ -224,6 +241,24 @@ cleanup consistent with these. Update this file if a convention is deliberately 
   ON `reservations`). Replacement billing operations in RPCs must lock previous active
   link rows and assert no attempts are `creating` or `pending` (or settled) before
   issuing a replacement.
+- `public.pricing_tiers` is a COMPILED PROJECTION of `pricing_periods` for dates >= Europe/Chisinau
+  business day (`cutoff` = `(clock_timestamp() at time zone 'Europe/Chisinau')::date`); rows `< cutoff`
+  are immutable history. Never write `pricing_tiers` directly! Client roles (`anon`, `authenticated`)
+  have direct DML privileges revoked (`insert, update, delete, truncate`).
+- Divergence guard: database mutation RPCs assert that `pricing_tiers` and active periods agree on
+  all dates >= cutoff before applying changes. Manual SQL must never write `pricing_tiers` directly
+  anymore (the divergence guard raises `schedule_diverged` and blocks CRM saves until resynced);
+  to change prices by hand, insert/update periods and recompile as postgres.
+- RPC typed exceptions: privileged RPCs (such as `pricing_schedule_apply`) communicate structured
+  errors with a Romanian staff message and a machine-readable `hint`. Authorization failures use
+  SQLSTATE `42501` with hint `not_allowed`; validation failures use `PT400`, and conflicts use `PT409`.
+  Standard validation/conflict machine codes: `invalid_input`, `rates_invalid`,
+  `date_in_past`, `date_too_far`, `period_too_long`, `period_not_found`, `period_started`,
+  `period_completed`, `period_overlap`, `base_date_taken`, `revision_stale`, `cutoff_changed`,
+  `holidays_changed`, `schedule_diverged`.
+- Business day calculation: use `(clock_timestamp() at time zone 'Europe/Chisinau')::date`, not
+  `now()`, because `now()` represents transaction start time and can lag behind wall-clock time
+  after lock acquisition.
 
 ## Tests
 - Root `package.json` is allowed only for dependency-free test scripts. It must not add

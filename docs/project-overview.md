@@ -24,6 +24,8 @@ The product has two surfaces:
   moves, pricing, holidays, photos, towels/daily counts, finance reporting, and
   minting/managing payment links.
 - **Angela** (role `angela`) — read-only staff role (partly implemented; blocked from payment links).
+- **SPA** (role `spa`, login `spa`) — sees only the Ștergare (towels) and Probleme tabs;
+  enforced in RLS (ADR-119).
 
 ## Core features and flows
 
@@ -75,17 +77,19 @@ The product has two surfaces:
   and a separate "Plăți din linkuri" section), `payment-links` (Diana-only tab to mint
   MIA/card standalone links with amount in MDL, optional label, and optional 1h/3h/8h expiry,
   copy/open URLs, revoke active links, and record portal-executed refunds), `daily` (reception),
-  `towels`, `photos` (draft/publish to the public galleries), `pricing` (tiers + holidays with
-  effective dates, plus a read-only **Program** sub-view listing each price timeframe — `DD.MM.YYYY
-  – DD.MM.YYYY` ranges derived from `effective_from` boundaries — so staff can see when a
-  scheduled change overwrites the current tariff; ADR-040).
+  `towels`, `photos` (draft/publish to the public galleries), `pricing` (pricing periods manager
+  with sub-views "Perioade", "Verifică un sejur", and "Sărbători anuale" — managing permanent
+  "Tarif standard" and temporary "Perioadă specială" periods with dry-run review before period saves
+  and archives, direct holiday additions/deletions without review, ongoing period split/end,
+  and stay calculation; ADR-120 superseding ADR-040; status: code written;
+  migration APPLIED to production 2026-11-12 (live DB verified); admin/ + css/crm.css upload to TopHost PENDING).
   Tab modules load on first open; the complaints badge channel still starts at login (ADR-116).
 
 ## Domain concepts / glossary
 
 - **Accommodation types**: `small` (Căsuță Mică, rooms 1–8, min-bill 2 adults),
-  `large` (Căsuță Mare, rooms 9–15, min-bill 3 adults), `hotel` (rooms 16–25, min-bill
-  2 adults). 25 rooms total.
+  `large` (Căsuță Mare, rooms 9–15, min-bill 4 adults — `minimumAdults: 4` in `js/pricing.js`),
+  `hotel` (rooms 16–25, min-bill 2 adults). 25 rooms total.
 - **Minimum-occupancy billing**: each unit bills a floor of adults regardless of actual
   party; kids can be promoted to adult rate to fill the floor. Implemented in
   `js/pricing.js` (`calculateBillableGuests`, `normalizeParty`).
@@ -93,9 +97,10 @@ The product has two surfaces:
   adult price but still counts as a child for capacity. See `js/pricing.js`
   (`FREE_CHILD_MAX_AGE`, `CHILD_FEE_MAX_AGE`).
 - **Night-based pricing**: tiers 1 / 2 / 3+ nights × `weekday` | `holiday` day type.
-  The tier is set by total nights; each night is premium if the next morning is
-  Sat/Sun or a marked holiday. See `js/pricing.js` (`getNightsTier`, `getDayType`,
-  `enumerateNights`, `calculateStayPrice`).
+  The tier is set by total nights; each night is premium only when the next morning is
+  a Sunday (the Saturday→Sunday night bills as weekend/holiday, while Friday→Saturday
+  bills as a weekday) or a recurring holiday (`js/pricing.js` `getDayType`, `enumerateNights`,
+  `calculateStayPrice`).
 - **Holidays**: stored in DB (`holidays`) as recurring month-day rules (the stored year
   is ignored); the night *before* a holiday is premium. Weekend nights are premium by
   hardcoded rule and are not listed as holidays. Holiday fetches must never be
@@ -106,9 +111,15 @@ The product has two surfaces:
   byte-identical, test-enforced copy of `js/pricing.js`) and rejects mismatches with
   HTTP 409; direct anon inserts into `reservations` are revoked; the MAIB callback
   reconciles the captured amount before marking a booking paid.
-- **Pricing effective dates**: `pricing_tiers` rows carry `effective_from`; a booking
-  uses the newest row effective on/before its creation date. Existing reservations are
-  never retro-repriced.
+- **Pricing effective dates & periods**: each stay night uses the newest matching tier/day-type
+  row with `effective_from <=` that night's date; if none exists, the engine uses the earliest
+  matching row (`js/pricing.js` `findPricingRow`). The former booking-creation-date rule was
+  superseded on 2026-06-04. Under ADR-120, staff manage base
+  ("Tarif standard") and temporary ("Perioadă specială") periods in `pricing_periods` /
+  `pricing_period_rates`. `pricing_tiers` is a compiled projection for dates >= the
+  Europe/Chisinau business day (`cutoff`), while rows `< cutoff` are immutable history.
+  Existing reservations are never retro-repriced. (Status: migration APPLIED to production
+  2026-11-12; admin/ + css/crm.css upload to TopHost PENDING).
 - **Cash hold**: cash reservations get `cash_expires_at`; expired holds are released by
   the `expire-cash-reservations` function. Guests may extend once (`cash_extended`).
 - **Manage / cancellation tokens**: secure tokens (hashed in DB) let guests open or look
@@ -240,3 +251,10 @@ ADR-106 and ADR-107 were built, reviewed, and green locally (`npm test`: 426 Nod
 202 Deno; Deno lint/format clean), and have been fully live since 2026-08-27: both
 migrations applied, all 30 Edge Functions redeployed, and the TopHost upload
 content-verified on the live host (see their deploy status in `docs/decisions.md`).
+
+ADR-114 and ADR-115 (database maintenance & RLS InitPlan evaluation) were applied live on
+2026-09-30; ADR-116 (lazy CRM tab loading) was uploaded to TopHost on 2026-09-30 and is fully live.
+ADR-119 (SPA CRM role) migration `20261110120000_crm_spa_role.sql` was applied live on 2026-11-10;
+its `admin/` upload is pending. ADR-120 (pricing periods): migration
+`20261113120000_pricing_periods.sql` APPLIED to production 2026-11-12 (live DB verified); the
+`admin/` + `css/crm.css` upload is PENDING and will ship the ADR-119 and ADR-120 frontends together.

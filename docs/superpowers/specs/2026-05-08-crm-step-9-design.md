@@ -121,9 +121,14 @@ Step 9 should provide the Supabase photo foundation and public helper for readin
 
 ## Prețuri Tab
 
-The `Prețuri` tab contains the settings area from the original CRM brief.
+**Superseded by ADR-120 (code written; migration and admin upload pending owner sign-off).**
+The raw effective-date editor described below is historical. ADR-120 uses "Perioade",
+"Verifică un sejur", and "Sărbători anuale"; Diana manages standard and special periods through
+the pricing RPCs, while `pricing_tiers` remains the booking engine's compiled projection.
+Period saves and archives require a dry-run review before confirmation; holiday additions
+and deletions execute directly without review.
 
-Pricing subsection:
+Original pricing subsection (Step 9):
 
 - table showing the active 6 price rows
 - editable adult and kid price cells
@@ -258,7 +263,7 @@ Photos:
 5. publish draft set to become the public published set
 6. public pages query published rows only
 
-Prețuri:
+Prețuri (historical Step 9 flow; superseded by ADR-120 above):
 
 1. fetch all pricing rows and holidays
 2. compute active price rows from effective dates

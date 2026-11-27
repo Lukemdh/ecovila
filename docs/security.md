@@ -24,6 +24,7 @@ findings. Severities: Critical / High / Medium / Low / Info.
 | S-15 | MAIB `paid` callback accepted without reconciling the captured amount | Critical | `supabase/functions/maib-callback/index.ts` | Fixed |
 | S-16 | PostgREST `.or()` filter injection via `payId` in `maib-refund` | Low | `supabase/functions/maib-refund/index.ts` | Fixed |
 | S-17 | CRM auth session cookie written without the `Secure` flag | Low | `admin/js/crm-auth.js` | Fixed |
+| S-18 | Angela and direct authenticated DML could write pricing_tiers without validation | Medium | pricing_tiers RLS / RPC | Fixed in ADR-120 (pending sign-off) |
 
 The 2026-06-11 payment-flow audit found and fixed three Critical findings (S-13, S-14,
 S-15); all are deployed to production and verified live. The remaining open findings are
@@ -357,6 +358,38 @@ and `_`. The results are re-filtered in JS regardless, so a wildcard could not h
 match — but it could have filled the row limit with the wrong reservations. The `guest_notes` lookup
 uses equality (the column is CHECK-enforced lowercase). No `.or()` string is built from
 user-controlled values anywhere in this feature (B-30).
+
+---
+
+## ADR-119 & ADR-120 — CRM roles and pricing periods security posture (2026-11-13)
+
+**ADR-119 status:** Migration `20261110120000_crm_spa_role.sql` is LIVE since 2026-11-10; `admin/` upload is still pending and will ship together with the ADR-120 frontend.
+
+**ADR-120 status:** Code written; migration APPLIED to production 2026-11-12 (live DB verified); admin/ + css/crm.css upload to TopHost PENDING.
+
+### ADR-120 access control & attack surface
+
+1. **`pricing_tiers` table hardening:**
+   - Formerly, authenticated staff had full DML permissions via policy "CRM staff can manage pricing_tiers" (`diana` and `angela`).
+   - In ADR-120, `insert, update, delete, truncate` on `public.pricing_tiers` are revoked from both `anon` and `authenticated`.
+   - The manage policy is dropped. A SELECT-only policy "CRM staff can read pricing_tiers" is granted to authenticated users whose `ecovila_app_role()` is `diana` or `angela` (initplan form). Anon retains "Public can read pricing_tiers" (SELECT only).
+   - **ADR-056 note:** In ADR-056, the owner had retained Angela's hidden direct write access to `pricing_tiers`; ADR-120 removes this access as a necessary side effect because `pricing_tiers` is now a compiled projection that requires a single, validated writer. (Holidays keep the both-roles manage policy).
+   - Data integrity constraint: `pricing_tiers_adult_price_positive check (adult_price > 0)` is added to block zero or negative prices at the schema level.
+
+2. **New tables access isolation:**
+   - `public.pricing_periods`, `public.pricing_period_rates`, `public.pricing_schedule_state`, and `public.pricing_schedule_log` have RLS enabled with NO policies.
+   - `revoke all on table ... from public, anon, authenticated` ensures no direct client read or write is possible. Access is strictly encapsulated within the internal database functions and RPCs.
+
+3. **SECURITY DEFINER RPCs (`pricing_schedule_snapshot`, `pricing_schedule_apply`):**
+   - Both functions are defined with `set search_path = ''` and schema-qualified references.
+   - All execute privileges are revoked from `public`, `anon`, and `authenticated` upon creation; execute is granted explicitly only to `authenticated`.
+   - Both RPCs enforce Diana-only authorization at entry: `if public.ecovila_app_role() is distinct from 'diana' then raise exception using errcode = '42501', message = 'Acces permis doar Dianei.', hint = 'not_allowed', detail = '{}'; end if;`. The NULL-safe comparison also rejects a missing role. Angela, SPA, anon, or unauthorized authenticated roles are rejected.
+   - Strict argument validation rejects NULL for every parameter (`p_dry_run` NULL is rejected to prevent accidental live mutation).
+   - Concurrency & locking: `pricing_schedule_apply` takes `share row exclusive` locks on `pricing_tiers`, `pricing_periods`, `pricing_period_rates`, and a row lock on `pricing_schedule_state`.
+   - Optimistic concurrency control: checks `p_expected_revision`, `p_expected_cutoff`, and `p_expected_holidays_digest`.
+   - Divergence guard: compares projection resolution against active periods resolution on dates >= cutoff; if they differ, raises `schedule_diverged` without modifying any data.
+   - Dry run isolation: runs all changes within a subtransaction / savepoint and raises sentinel SQLSTATE `PDRY1` to roll back all mutations while returning the calculated diff.
+   - The CRM requires dry-run review before period saves and archives; the RPC accepts direct commits with `p_dry_run = false` without requiring a preceding dry run. Holiday additions and deletions execute directly without dry-run review.
 
 ## ADR-121 — MAIB answers are read fail-closed (2026-11-25; LIVE since 2026-11-26)
 

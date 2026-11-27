@@ -1242,6 +1242,70 @@ describe('EcoVila Step 9 CRM', () => {
     assert.equal(storage.getItem('sb-admin-auth-token'), null);
   });
 
+  it('lets diana, angela and spa into the CRM and signs any other role out', async () => {
+    const outcome = async (role) => {
+      let signedOut = false;
+      const location = { href: '' };
+      const client = {
+        auth: {
+          getSession: async () => ({ data: { session: { user: { app_metadata: { role } } } }, error: null }),
+          signOut: async () => { signedOut = true; },
+        },
+      };
+      const { EcoVilaCrmAuth: auth } = loadAdminModule('admin/js/crm-auth.js', {
+        document: { querySelector: () => null, cookie: '' },
+        localStorage: { getItem: () => null, setItem() {}, removeItem() {}, key: () => null, length: 0 },
+        location,
+        EcoVilaSupabase: { getSupabaseClient: () => client },
+      });
+      const result = await auth.requireSession();
+      return { role: result?.role ?? null, signedOut, href: location.href };
+    };
+
+    for (const role of ['diana', 'angela', 'spa']) {
+      assert.deepEqual(await outcome(role), { role, signedOut: false, href: '' });
+    }
+    for (const role of ['', 'guest', 'SPA']) {
+      assert.deepEqual(await outcome(role), { role: null, signedOut: true, href: 'index.html' });
+    }
+  });
+
+  it('grants the SPA role only the Ștergare and Probleme data, never deletes or reservations', () => {
+    const sql = read('supabase/migrations/20261110120000_crm_spa_role.sql').replace(/^--.*\n/gm, '');
+    const rollback = read('supabase/ops/20261110_crm_spa_role_rollback.sql').replace(/^--.*\n/gm, '');
+    const policies = [...sql.matchAll(/create policy "([^"]+)"\s+on public\.(\w+)\s+for (\w+)/gi)]
+      .map(([, name, table, command]) => `${table}:${command.toLowerCase()}:${name}`);
+
+    assert.deepEqual(policies, [
+      'rooms:select:SPA can read rooms',
+      'crm_towel_counts:select:SPA can read towel counts',
+      'crm_towel_counts:insert:SPA can add towel counts',
+      'crm_towel_counts:update:SPA can update towel counts',
+      'complaints:select:SPA can read complaints',
+      'complaints:update:SPA can mark complaints solved',
+      'complaint_read_state:all:SPA manages own complaint read state',
+      'booking_failures:select:SPA can read booking failures',
+    ]);
+    // Additive only: no existing policy is altered or dropped, nothing else is touched.
+    assert.doesNotMatch(sql, /alter policy|grant |revoke |reservations|for delete/i);
+    assert.equal([...sql.matchAll(/drop policy if exists "SPA [^"]+"/gi)].length, 8);
+    assert.equal([...sql.matchAll(/drop policy if exists/gi)].length, 8);
+    assert.match(sql, /^begin;\nset local lock_timeout = '2s';\nset local statement_timeout = '30s';/m);
+    assert.match(sql, /\ncommit;\n$/);
+    // Every role check is the once-per-statement form (ADR-115).
+    assert.doesNotMatch(sql.replace(/\(select public\.ecovila_app_role\(\)\)/g, ''), /ecovila_app_role\(\)\s*=/);
+    // Towel writes and complaint solves are stamped with the SPA user's own id.
+    assert.match(sql, /"SPA can add towel counts"[\s\S]+?with check \(\s*\(select public\.ecovila_app_role\(\)\) = 'spa'\s+and updated_by = \(select auth\.uid\(\)\)/);
+    assert.match(sql, /"SPA can update towel counts"[\s\S]+?with check \(\s*\(select public\.ecovila_app_role\(\)\) = 'spa'\s+and updated_by = \(select auth\.uid\(\)\)/);
+    assert.match(sql, /"SPA can mark complaints solved"[\s\S]+?using \(\s*\(select public\.ecovila_app_role\(\)\) = 'spa'\s+and status = 'new'\s*\)\s+with check \(\s*\(select public\.ecovila_app_role\(\)\) = 'spa'\s+and status = 'solved'\s+and solved_by = \(select auth\.uid\(\)\)/);
+    // The rollback drops exactly the eight SPA policies.
+    for (const policy of policies) {
+      const [table, , name] = policy.split(':');
+      assert.match(rollback, new RegExp(`drop policy if exists "${name}" on public\\.${table};`));
+    }
+    assert.equal([...rollback.matchAll(/drop policy if exists/gi)].length, 8);
+  });
+
   it('keeps tabs usable in the local no-config dashboard and narrow app browser', () => {
     const app = read('admin/js/crm-app.js');
     const css = read('css/crm.css');
@@ -3153,248 +3217,31 @@ describe('EcoVila Step 9 CRM', () => {
     assert.match(css, /@keyframes\s+crm-toast-in/i);
   });
 
-  it('moves pricing and holidays into the Prețuri tab', () => {
+  it('uses period scheduling, stay checking and annual holidays in the pricing tab', () => {
     const dashboard = read('admin/dashboard.html');
-    const pricing = read('admin/js/crm-pricing.js');
-
-    for (const label of [
-      'Data intrării în vigoare',
-      'Salvează prețuri',
-      'Rezervările existente nu vor fi afectate',
-      'Zile de sărbătoare',
-      'Adaugă zi',
-    ]) {
-      assert.match(`${dashboard}\n${pricing}`, new RegExp(label, 'i'));
+    const source = read('admin/js/crm-pricing.js');
+    for (const view of ['periods', 'stay', 'holidays']) {
+      assert.match(dashboard, new RegExp(`data-price-view="${view}"`));
+      assert.match(dashboard, new RegExp(`data-price-view-panel="${view}"`));
     }
-
-    assert.match(pricing, /pricing_tiers/i);
-    assert.match(pricing, /holidays/i);
-    assert.match(pricing, /effective_from/i);
-  });
-
-  it('builds pricing rows with the selected effective date when only child prices change', () => {
-    const { EcoVilaCrmPricing: pricing } = loadAdminModule('admin/js/crm-pricing.js');
-    const priceRow = {
-      dataset: { tier: '1', dayType: 'weekday' },
-      querySelector(selector) {
-        return {
-          '[data-adult-price]': field('1100'),
-          '[data-kid-price]': field('850'),
-        }[selector];
-      },
-    };
-    const document = {
-      querySelector(selector) {
-        return selector === '[data-price-effective-from]' ? field('2026-06-15') : null;
-      },
-      querySelectorAll(selector) {
-        return selector === '[data-price-row]' ? [priceRow] : [];
-      },
-    };
-
-    assert.deepEqual(JSON.parse(JSON.stringify(pricing.collectPricingRows(document))), [
-      {
-        nights_tier: 1,
-        day_type: 'weekday',
-        adult_price: 1100,
-        kid_price: 850,
-        effective_from: '2026-06-15',
-      },
-    ]);
-  });
-
-  it('builds a price schedule split into effective-date timeframes', () => {
-    const { EcoVilaCrmPricing: pricing } = loadAdminModule('admin/js/crm-pricing.js', {
-      EcoVilaPricing: { todayISO: () => '2026-08-15' },
-    });
-    const make = (effective_from, created_at, table) => table.map(([nights_tier, day_type, adult_price, kid_price]) => ({
-      nights_tier,
-      day_type,
-      adult_price,
-      kid_price,
-      effective_from,
-      created_at,
-    }));
-    const summer = make('2026-06-01', '2026-05-01T09:00:00.000Z', [
-      [1, 'weekday', 1100, 900],
-      [1, 'holiday', 1300, 1000],
-      [2, 'weekday', 1000, 800],
-      [2, 'holiday', 1200, 900],
-      [3, 'weekday', 900, 700],
-      [3, 'holiday', 1100, 800],
-    ]);
-    const autumn = make('2026-10-01', '2026-05-01T10:00:00.000Z', [
-      [1, 'weekday', 1300, 600],
-      [1, 'holiday', 1550, 600],
-      [2, 'weekday', 1100, 600],
-      [2, 'holiday', 1550, 600],
-      [3, 'weekday', 1100, 600],
-      [3, 'holiday', 1550, 600],
-    ]);
-
-    const schedule = pricing.pricingSchedule(summer.concat(autumn));
-    assert.equal(schedule.length, 2);
-    assert.equal(schedule[0].from, '2026-06-01');
-    assert.equal(schedule[0].until, '2026-09-30');
-    assert.equal(schedule[1].from, '2026-10-01');
-    assert.equal(schedule[1].until, null);
-    assert.deepEqual(
-      JSON.parse(JSON.stringify(
-        schedule[0].prices.map((row) => [row.nights_tier, row.day_type, row.adult_price, row.kid_price]),
-      )),
-      [
-        [1, 'weekday', 1100, 900],
-        [1, 'holiday', 1300, 1000],
-        [2, 'weekday', 1000, 800],
-        [2, 'holiday', 1200, 900],
-        [3, 'weekday', 900, 700],
-        [3, 'holiday', 1100, 800],
-      ],
-    );
-    assert.equal(schedule[1].prices[0].adult_price, 1300);
-  });
-
-  it('collapses consecutive timeframes with identical prices', () => {
-    const { EcoVilaCrmPricing: pricing } = loadAdminModule('admin/js/crm-pricing.js');
-    const table = [
-      [1, 'weekday', 1100, 900],
-      [1, 'holiday', 1300, 1000],
-      [2, 'weekday', 1000, 800],
-      [2, 'holiday', 1200, 900],
-      [3, 'weekday', 900, 700],
-      [3, 'holiday', 1100, 800],
-    ];
-    const rows = ['2026-06-01', '2026-08-01'].flatMap((effective_from) => table.map(
-      ([nights_tier, day_type, adult_price, kid_price]) => ({
-        nights_tier,
-        day_type,
-        adult_price,
-        kid_price,
-        effective_from,
-        created_at: `${effective_from}T09:00:00.000Z`,
-      }),
-    ));
-
-    const schedule = pricing.pricingSchedule(rows);
-    assert.equal(schedule.length, 1);
-    assert.equal(schedule[0].from, '2026-06-01');
-    assert.equal(schedule[0].until, null);
-  });
-
-  it('drops fully elapsed price periods, keeping the active one and future ones', () => {
-    const { EcoVilaCrmPricing: pricing } = loadAdminModule('admin/js/crm-pricing.js', {
-      EcoVilaPricing: { todayISO: () => '2026-08-15' },
-    });
-    const mk = (effective_from, adultBase) => Array.from({ length: 6 }, (unused, index) => ({
-      nights_tier: (index >> 1) + 1,
-      day_type: index % 2 === 0 ? 'weekday' : 'holiday',
-      adult_price: adultBase + index,
-      kid_price: 500 + index,
-      effective_from,
-      created_at: `${effective_from}T09:00:00.000Z`,
-    }));
-    // elapsed (ends well before today) → active (in force now) → scheduled (future)
-    const rows = mk('2020-01-01', 700).concat(mk('2020-06-01', 800)).concat(mk('2099-01-01', 900));
-
-    const schedule = pricing.pricingSchedule(rows);
-    assert.equal(schedule.length, 2);
-    assert.equal(schedule[0].from, '2020-06-01');
-    assert.equal(schedule[0].isCurrent, true);
-    assert.equal(schedule[1].from, '2099-01-01');
-    assert.equal(schedule[1].isFuture, true);
-    assert.ok(!schedule.some((segment) => segment.from === '2020-01-01'));
-  });
-
-  it('formats schedule helpers as day.month.year and previous day', () => {
-    const { EcoVilaCrmPricing: pricing } = loadAdminModule('admin/js/crm-pricing.js');
-    assert.equal(pricing.formatScheduleDate('2026-10-01'), '01.10.2026');
-    assert.equal(pricing.dayBeforeISO('2026-10-01'), '2026-09-30');
-    assert.equal(pricing.dayBeforeISO('2026-03-01'), '2026-02-28');
-  });
-
-  it('exposes a price-schedule view toggle and container in the CRM', () => {
-    const dashboard = read('admin/dashboard.html');
-    assert.match(dashboard, /data-price-view="edit"/);
-    assert.match(dashboard, /data-price-view="schedule"/);
-    assert.match(dashboard, /data-price-view-panel="edit"/);
-    assert.match(dashboard, /data-price-view-panel="schedule"/);
-    assert.match(dashboard, /data-price-schedule/);
-    assert.doesNotMatch(dashboard, /data-upcoming-prices/);
-  });
-
-  it('keeps newest same-date pricing rows active after repeated saves', () => {
-    const { EcoVilaCrmPricing: pricing } = loadAdminModule('admin/js/crm-pricing.js');
-    const oldRows = [
-      [1, 'weekday', 1100, 900],
-      [1, 'holiday', 1300, 1000],
-      [2, 'weekday', 1000, 800],
-      [2, 'holiday', 1200, 900],
-      [3, 'weekday', 900, 700],
-      [3, 'holiday', 1100, 800],
-    ].map(([nights_tier, day_type, adult_price, kid_price]) => ({
-      nights_tier,
-      day_type,
-      adult_price,
-      kid_price,
-      effective_from: '2026-05-08',
-      created_at: '2026-05-08T09:00:00.000Z',
-    }));
-    const latestRows = [
-      [1, 'weekday', 1300, 600],
-      [1, 'holiday', 1550, 600],
-      [2, 'weekday', 1100, 600],
-      [2, 'holiday', 1550, 600],
-      [3, 'weekday', 1100, 600],
-      [3, 'holiday', 1550, 600],
-    ].map(([nights_tier, day_type, adult_price, kid_price]) => ({
-      nights_tier,
-      day_type,
-      adult_price,
-      kid_price,
-      effective_from: '2026-05-08',
-      created_at: '2026-05-08T10:00:00.000Z',
-    }));
-
-    assert.deepEqual(
-      JSON.parse(JSON.stringify(pricing.activePricingRows(oldRows.concat(latestRows)).map((row) => [
-        row.nights_tier,
-        row.day_type,
-        row.adult_price,
-        row.kid_price,
-      ]))),
-      [
-        [1, 'weekday', 1300, 600],
-        [1, 'holiday', 1550, 600],
-        [2, 'weekday', 1100, 600],
-        [2, 'holiday', 1550, 600],
-        [3, 'weekday', 1100, 600],
-        [3, 'holiday', 1550, 600],
-      ],
-    );
-  });
-
-  it('shows a three-second pricing toast after saving prices', () => {
-    const dashboard = read('admin/dashboard.html');
-    const pricing = read('admin/js/crm-pricing.js');
-    const css = read('css/crm.css');
-
-    assert.match(dashboard, /data-crm-toast/);
-    assert.match(pricing, /showPricingToast/);
-    assert.match(pricing, /Prețuri actualizate/);
-    assert.match(pricing, /setTimeout\([\s\S]*3000/);
-    assert.doesNotMatch(pricing, /setAlert\('Prețurile au fost salvate/);
-    assert.match(css, /\.crm-toast/i);
+    assert.match(dashboard, /<dialog class="crm-dialog crm-price-dialog" data-price-dialog/);
+    assert.match(dashboard, /<form method="dialog" data-price-editor/);
+    assert.match(dashboard, /data-price-review/);
+    assert.match(dashboard, /data-holiday-day/);
+    assert.match(dashboard, /data-holiday-month/);
+    assert.match(dashboard, /placeholder="Ex: Ziua Independenței"/);
+    assert.doesNotMatch(dashboard, /data-price-effective-from|data-save-prices|Prețuri active|Rezervările existente nu vor fi afectate/);
+    assert.doesNotMatch(source, /renderPricingTable|collectPricingRows|savePrices|insertPricingRows/);
+    assert.match(source, /pricing_schedule_snapshot/);
+    assert.match(source, /pricing_schedule_apply/);
+    assert.match(source, /Prețurile au fost salvate/);
+    assert.match(source, /3000/);
   });
 
   it('uses recurring day and month controls for CRM holidays', () => {
-    const dashboard = read('admin/dashboard.html');
-    const { EcoVilaCrmPricing: pricing } = loadAdminModule('admin/js/crm-pricing.js');
-
-    assert.match(dashboard, /data-holiday-day/i);
-    assert.match(dashboard, /data-holiday-month/i);
-    assert.doesNotMatch(dashboard, /data-holiday-date/i);
-    assert.equal(pricing.toRecurringHolidayDate({ day: '30', month: '5' }), '2000-05-30');
-    assert.equal(pricing.formatRecurringHoliday({ date: '2026-05-30' }), '30 mai');
+    const { EcoVilaCrmPricing: crmPricing } = loadAdminModule('admin/js/crm-pricing.js', { EcoVilaPricing: pricing });
+    assert.equal(crmPricing.toRecurringHolidayDate({ day: '30', month: '5' }), '2000-05-30');
+    assert.equal(crmPricing.formatRecurringHoliday({ date: '2026-05-30' }), '30 mai');
   });
 
   it('adds Supabase CRM schema, storage, RLS, and publish RPC', () => {

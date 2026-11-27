@@ -2208,84 +2208,6 @@ h2 {
   font-weight: 600;
 }
 
-.crm-price-schedule-card {
-  max-width: 720px;
-}
-
-.crm-price-schedule {
-  display: grid;
-  gap: 16px;
-}
-
-.crm-price-period {
-  border: 1px solid var(--crm-line);
-  border-radius: 10px;
-  overflow: hidden;
-  background: var(--crm-panel);
-}
-
-.crm-price-period.is-current {
-  border-color: var(--crm-moss);
-  box-shadow: 0 0 0 1px var(--crm-moss);
-}
-
-.crm-price-period__header {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-  padding: 12px 16px;
-  background: #f1ead9;
-  border-bottom: 1px solid var(--crm-line);
-}
-
-.crm-price-period__range {
-  font-weight: 800;
-  font-variant-numeric: tabular-nums;
-  color: var(--crm-ink);
-}
-
-.crm-price-period__badge {
-  font-size: 0.72rem;
-  font-weight: 800;
-  text-transform: uppercase;
-  letter-spacing: 0.04em;
-  padding: 3px 9px;
-  border-radius: 999px;
-}
-
-.crm-price-period__badge--current {
-  background: var(--crm-moss);
-  color: #fff;
-}
-
-.crm-price-period__badge--future {
-  background: rgba(192, 142, 58, 0.18);
-  color: var(--crm-ochre);
-}
-
-.crm-price-period .crm-price-table {
-  border: 0;
-  border-radius: 0;
-}
-
-.crm-price-table--readonly .crm-price-cell {
-  font-weight: 700;
-  font-variant-numeric: tabular-nums;
-}
-
-/* The read-only schedule table has 4 data columns; the .crm-price-period
-   ancestor raises specificity above the editor's 42px action-column rule so
-   the price columns ("Adult"/"Copil") are not crushed. */
-.crm-price-period .crm-price-table--readonly th:nth-child(3),
-.crm-price-period .crm-price-table--readonly td:nth-child(3),
-.crm-price-period .crm-price-table--readonly th:last-child,
-.crm-price-period .crm-price-table--readonly td:last-child {
-  width: 120px;
-  padding-right: 14px;
-  text-align: left;
-}
-
 .crm-button--block {
   width: 100%;
 }
@@ -3543,101 +3465,793 @@ h2 {
   margin: 0;
 }
 
-.crm-price-table table {
-  width: 100%;
-  border-collapse: separate;
-  border-spacing: 0;
-  table-layout: fixed;
+/* Prețuri — perioade (ADR-120) */
+.crm-pricing {
+  display: grid;
+  gap: 20px;
+  max-width: 1400px;
 }
 
-.crm-price-table {
-  overflow: hidden;
-  border: 1px solid var(--crm-line);
-  border-radius: 6px;
+[data-price-periods] {
+  display: grid;
+  gap: 18px;
 }
 
-.crm-price-table th,
-.crm-price-table td {
-  border: 0;
-  border-bottom: 1px solid var(--crm-line);
-  padding: 12px 14px;
-  text-align: left;
-  vertical-align: middle;
-}
-
-.crm-price-table th {
-  background: #f1ead9;
-  color: #3f4335;
-  font-size: 0.78rem;
-  font-weight: 800;
-  text-transform: uppercase;
-}
-
-.crm-price-table tbody tr:last-child td {
-  border-bottom: 0;
-}
-
-.crm-price-table th:last-child,
-.crm-price-table td:last-child {
-  width: 42px;
-  padding-right: 10px;
-  text-align: center;
-}
-
-.crm-price-table input {
-  width: 100%;
-  min-width: 96px;
-  border: 1px solid var(--crm-line);
-  border-radius: 6px;
-  background: #fff;
+[data-price-periods] > h2 {
+  margin: 12px 0 0;
+  font-size: 1.15rem;
+  font-weight: 700;
   color: var(--crm-ink);
-  padding: 9px 10px;
-  font-variant-numeric: tabular-nums;
 }
 
-.crm-price-duration {
-  display: inline-flex;
-  align-items: center;
+.crm-price-today {
+  display: grid;
   gap: 12px;
+  border: 1px solid var(--crm-line);
+  border-radius: 8px;
+  background: var(--crm-panel);
+  box-shadow: 0 12px 28px rgba(39, 48, 39, 0.08);
+  padding: 18px 20px;
+}
+
+.crm-price-today h2 {
+  margin: 0;
+  font-size: 1.18rem;
+  font-weight: 700;
+  color: var(--crm-ink);
+}
+
+.crm-price-today p {
+  margin: 0;
+  color: var(--crm-muted);
+  font-size: 0.88rem;
+}
+
+.crm-price-toolbar {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.crm-period-list {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 16px;
+}
+
+@media (min-width: 1280px) {
+  .crm-period-list {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+.crm-period-card {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  border: 1px solid var(--crm-line);
+  border-left: 5px solid var(--crm-line);
+  border-radius: 8px;
+  background: var(--crm-panel);
+  box-shadow: 0 4px 14px rgba(39, 48, 39, 0.05);
+  padding: 16px 18px;
   min-width: 0;
 }
 
-.crm-price-type {
-  display: inline-block;
-  max-width: 150px;
-  line-height: 1.3;
+.crm-period-card--special {
+  border-left-color: var(--crm-ochre);
 }
 
-.crm-price-icon {
-  display: inline-grid;
-  flex: 0 0 auto;
-  place-items: center;
-  width: 30px;
-  height: 30px;
-  border-radius: 6px;
-  background: rgba(139, 157, 131, 0.16);
-  color: var(--crm-moss);
+.crm-period-card--standard {
+  border-left-color: var(--crm-moss);
 }
 
-.crm-price-icon svg {
-  width: 18px;
-  height: 18px;
-  fill: none;
-  stroke: currentColor;
-  stroke-width: 1.9;
-  stroke-linecap: round;
-  stroke-linejoin: round;
+.crm-period-card--ongoing {
+  border-color: var(--crm-moss);
+  background: rgba(96, 108, 56, 0.04);
 }
 
-.crm-price-actions .crm-price-icon {
-  width: 22px;
-  height: 22px;
-  background: transparent;
+.crm-period-card--ongoing.crm-period-card--special {
+  border-left-color: var(--crm-ochre);
+}
+
+.crm-period-card--completed {
+  background: #fbf9f4;
+  border-color: var(--crm-line);
+}
+
+.crm-period-card__head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.crm-period-card__title {
+  margin: 0;
+  font-size: 1.05rem;
+  font-weight: 700;
   color: var(--crm-ink);
 }
 
-.crm-price-effective {
-  margin-top: 10px;
+.crm-period-card__badges {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.crm-period-card__badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 3px 9px;
+  border-radius: 999px;
+  font-size: 0.72rem;
+  font-weight: 700;
+  letter-spacing: 0.03em;
+  font-variant-numeric: tabular-nums;
+}
+
+.crm-period-card__badge--ongoing {
+  background: rgba(96, 108, 56, 0.14);
+  color: #355220;
+  border: 1px solid rgba(96, 108, 56, 0.28);
+}
+
+.crm-period-card__badge--future {
+  background: var(--crm-sand);
+  color: var(--crm-ink);
+  border: 1px solid rgba(39, 48, 39, 0.12);
+}
+
+.crm-period-card__kind {
+  font-size: 0.68rem;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  color: var(--crm-muted);
+}
+
+.crm-period-card__dates {
+  margin: 0;
+  font-size: 0.84rem;
+  color: var(--crm-muted);
+  font-variant-numeric: tabular-nums;
+  line-height: 1.4;
+}
+
+.crm-period-card__after {
+  margin-top: 4px;
+  padding: 10px 12px;
+  background: rgba(39, 48, 39, 0.03);
+  border: 1px solid var(--crm-line);
+  border-radius: 6px;
+  font-size: 0.8rem;
+  color: var(--crm-muted);
+  display: grid;
+  gap: 8px;
+}
+
+.crm-period-card__actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin-top: auto;
+  padding-top: 4px;
+}
+
+.crm-period-history {
+  margin-top: 16px;
+  border: 1px solid var(--crm-line);
+  border-radius: 8px;
+  background: var(--crm-panel);
+}
+
+.crm-period-history summary {
+  padding: 12px 16px;
+  cursor: pointer;
+  font-weight: 700;
+  font-size: 0.92rem;
+  color: var(--crm-ink);
+  user-select: none;
+}
+
+.crm-period-history summary:hover {
+  color: var(--crm-moss);
+}
+
+.crm-period-history summary:focus-visible {
+  outline: 2px solid var(--crm-moss);
+  outline-offset: -2px;
+}
+
+.crm-period-history[open] summary {
+  border-bottom: 1px solid var(--crm-line);
+}
+
+.crm-period-history[open] {
+  display: grid;
+  gap: 12px;
+  padding-bottom: 14px;
+}
+
+.crm-period-history > .crm-period-card {
+  margin: 0 14px;
+}
+
+.crm-period-history > .crm-empty {
+  margin: 14px;
+}
+
+/* Pricing Grid */
+.crm-price-grid {
+  width: 100%;
+  table-layout: fixed;
+  border-collapse: separate;
+  border-spacing: 0;
+  border: 1px solid var(--crm-line);
+  border-radius: 6px;
+  overflow: hidden;
+  background: #fff;
+  font-size: 0.88rem;
+}
+
+.crm-price-grid:not(.crm-price-grid--edit) {
+  max-width: 720px;
+}
+
+.crm-period-card .crm-price-grid,
+.crm-period-card .crm-price-grid:not(.crm-price-grid--edit) {
+  max-width: 100%;
+}
+
+.crm-price-grid caption {
+  caption-side: top;
+  text-align: left;
+  color: var(--crm-muted);
+  font-size: 0.76rem;
+  font-weight: 600;
+  padding: 0 0 6px 2px;
+}
+
+.crm-price-grid th,
+.crm-price-grid td {
+  border: 0;
+  border-bottom: 1px solid var(--crm-line);
+  border-right: 1px solid var(--crm-line);
+  padding: 8px 10px;
+  vertical-align: middle;
+}
+
+.crm-price-grid tr > *:last-child {
+  border-right: 0;
+}
+
+.crm-price-grid tbody tr:last-child > * {
+  border-bottom: 0;
+}
+
+.crm-price-grid thead th,
+.crm-stay-check__table thead th {
+  background: var(--crm-sand);
+  color: var(--crm-ink);
+}
+
+.crm-price-grid thead th {
+  font-size: 0.74rem;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.03em;
+  text-align: center;
+}
+
+.crm-price-grid thead tr:first-child th:first-child {
+  text-align: left;
+}
+
+.crm-price-grid th:first-child,
+.crm-price-grid tbody th {
+  width: 26%;
+}
+
+th.crm-price-grid__group {
+  text-align: center;
+  border-bottom: 1px solid var(--crm-line);
+  font-size: 0.74rem;
+  font-weight: 800;
+  width: 37%;
+}
+
+.crm-price-grid thead tr:nth-child(2) th,
+.crm-price-grid td.crm-price-grid__cell {
+  width: 18.5%;
+}
+
+.crm-price-grid tbody th {
+  background: #fbfaf6;
+  font-size: 0.82rem;
+  font-weight: 700;
+  text-align: left;
+  white-space: nowrap;
+}
+
+.crm-price-grid tbody th small {
+  display: block;
+  font-size: 0.68rem;
+  font-weight: 500;
+  text-transform: none;
+  letter-spacing: normal;
+  color: var(--crm-muted);
+  margin-top: 2px;
+}
+
+td.crm-price-grid__cell {
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+  font-weight: 600;
+  color: var(--crm-ink);
+  padding-right: 14px;
+}
+
+.crm-price-grid--compact {
+  font-size: 0.8rem;
+}
+
+.crm-price-grid--compact th,
+.crm-price-grid--compact td {
+  padding: 5px 8px;
+}
+
+.crm-price-grid--compact thead th {
+  font-size: 0.7rem;
+  padding: 5px 6px;
+}
+
+.crm-price-grid--compact tbody th {
+  font-size: 0.76rem;
+  padding: 5px 8px;
+}
+
+.crm-price-grid--compact td.crm-price-grid__cell {
+  padding-right: 10px;
+}
+
+.crm-price-grid--edit td.crm-price-grid__cell {
+  padding: 4px 6px;
+}
+
+.crm-price-grid--edit td.crm-price-grid__cell input {
+  width: 84px;
+  min-width: 72px;
+  padding: 6px 8px;
+  border: 1px solid var(--crm-line);
+  border-radius: 4px;
+  background: #fff;
+  color: var(--crm-ink);
+  font-size: 0.88rem;
+  font-weight: 700;
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+  transition: border-color 0.16s ease, box-shadow 0.16s ease;
+}
+
+.crm-price-grid--edit td.crm-price-grid__cell input:focus {
+  outline: none;
+  border-color: var(--crm-moss);
+  box-shadow: 0 0 0 3px rgba(96, 108, 56, 0.2);
+}
+
+.crm-price-grid--edit td.crm-price-grid__cell input:focus-visible,
+.crm-price-grid--edit td.crm-price-grid__cell.is-changed input:focus-visible {
+  outline: 2px solid var(--crm-moss);
+  outline-offset: 1px;
+}
+
+td.crm-price-grid__cell.is-changed,
+.crm-price-grid__cell.is-changed {
+  background: rgba(192, 142, 58, 0.14);
+}
+
+.crm-price-grid--edit td.crm-price-grid__cell.is-changed input {
+  border-color: var(--crm-ochre);
+  background: #fffcf4;
+}
+
+.crm-price-grid--edit td.crm-price-grid__cell.is-changed input:focus {
+  border-color: var(--crm-ochre);
+  box-shadow: 0 0 0 3px rgba(192, 142, 58, 0.25);
+}
+
+.crm-price-grid--diff td.crm-price-grid__cell {
+  white-space: nowrap;
+}
+
+.crm-price-grid__before {
+  color: var(--crm-muted);
+  font-weight: 500;
+}
+
+td.crm-price-grid__cell.is-changed .crm-price-grid__before,
+.crm-price-grid__cell.is-changed .crm-price-grid__before {
+  text-decoration: line-through;
+  color: var(--crm-muted);
+}
+
+.crm-price-grid__after {
+  font-weight: 700;
+  color: var(--crm-ink);
+}
+
+td.crm-price-grid__cell.is-changed .crm-price-grid__after,
+.crm-price-grid__cell.is-changed .crm-price-grid__after {
+  font-weight: 800;
+}
+
+/* Pricing Dialog */
+.crm-price-dialog {
+  width: min(920px, 96vw);
+  max-width: min(920px, 96vw);
+  padding: 0;
+  overflow: hidden;
+  max-height: calc(100dvh - 40px);
+}
+
+.crm-price-dialog .crm-dialog__panel {
+  min-width: 0;
+  max-height: calc(100dvh - 40px);
+  overflow: auto;
+  padding: 20px 24px 0;
+}
+
+.crm-price-dialog .crm-dialog__head {
+  margin-bottom: 14px;
+}
+
+.crm-price-dialog [data-price-editor] {
+  display: flex;
+  flex-direction: column;
+}
+
+fieldset[data-price-fields],
+[data-price-fields] {
+  border: 0;
+  margin: 0;
+  padding: 0;
+  min-width: 0;
+  display: grid;
+  gap: 14px;
+}
+
+.crm-price-dialog .crm-dialog-actions {
+  position: sticky;
+  bottom: 0;
+  background: var(--crm-panel);
+  border-top: 1px solid var(--crm-line);
+  padding: 14px 0 20px;
+  margin-top: 18px;
+  z-index: 3;
+}
+
+.crm-price-dialog__kinds {
+  display: inline-flex;
+  gap: 6px;
+  padding: 4px;
+  border: 1px solid var(--crm-line);
+  border-radius: 8px;
+  background: #fff;
+  width: fit-content;
+  max-width: 100%;
+}
+
+.crm-price-dialog__kinds .crm-button {
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--crm-muted);
+  font-weight: 700;
+  padding: 8px 16px;
+  font-size: 0.88rem;
+}
+
+.crm-price-dialog__kinds .crm-button:hover {
+  color: var(--crm-ink);
+}
+
+.crm-price-dialog__kinds .crm-button[aria-pressed="true"] {
+  background: var(--crm-moss);
+  color: #fff;
+}
+
+.crm-price-dialog__chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: -6px;
+}
+
+.crm-chip {
+  border: 1px solid var(--crm-line);
+  border-radius: 999px;
+  background: #fff;
+  color: var(--crm-ink);
+  font-size: 0.76rem;
+  font-weight: 600;
+  padding: 4px 10px;
+  cursor: pointer;
+  transition: border-color 0.16s ease, background 0.16s ease, color 0.16s ease;
+}
+
+.crm-chip:hover {
+  border-color: var(--crm-moss);
+  background: rgba(96, 108, 56, 0.08);
+  color: var(--crm-moss);
+}
+
+.crm-chip:focus-visible {
+  outline: 2px solid var(--crm-moss);
+  outline-offset: 1px;
+}
+
+.crm-price-dialog__dates {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 14px;
+}
+
+.crm-price-dialog__helper {
+  margin: 0;
+  color: var(--crm-muted);
+  font-size: 0.82rem;
+  line-height: 1.4;
+}
+
+.crm-price-dialog__warning {
+  margin: 0;
+  padding: 10px 14px;
+  border: 1px solid rgba(192, 142, 58, 0.35);
+  border-radius: 6px;
+  background: rgba(192, 142, 58, 0.12);
+  color: #7a5a00;
+  font-size: 0.84rem;
+  font-weight: 600;
+  line-height: 1.4;
+}
+
+.crm-price-dialog__nights {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.crm-night-chip {
+  display: inline-flex;
+  align-items: center;
+  padding: 3px 8px;
+  border-radius: 999px;
+  border: 1px solid var(--crm-line);
+  background: #fff;
+  color: var(--crm-ink);
+  font-size: 0.74rem;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+
+.crm-night-chip--premium {
+  border-color: var(--crm-ochre);
+  background: rgba(192, 142, 58, 0.18);
+  color: #7a5a00;
+}
+
+.crm-price-dialog__start {
+  max-width: 480px;
+}
+
+.crm-price-dialog__tools {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin-top: 4px;
+}
+
+.crm-price-dialog__error {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin: 14px 0 0;
+  padding: 10px 14px;
+  border: 1px solid var(--crm-danger);
+  border-radius: 6px;
+  background: #fdf2f2;
+  color: var(--crm-danger);
+  font-size: 0.86rem;
+  font-weight: 600;
+}
+
+.crm-price-dialog__review {
+  display: flex;
+  flex-direction: column;
+}
+
+.crm-price-dialog__review h3 {
+  margin: 0 0 14px;
+  font-size: 1.15rem;
+  font-weight: 700;
+  color: var(--crm-ink);
+}
+
+.crm-price-review__range {
+  display: grid;
+  gap: 10px;
+  padding: 14px 16px;
+  border: 1px solid var(--crm-line);
+  border-radius: 8px;
+  background: #fff;
+  margin-bottom: 14px;
+}
+
+.crm-price-review__range h4 {
+  margin: 0;
+  font-size: 0.95rem;
+  font-weight: 700;
+  color: var(--crm-ink);
+  font-variant-numeric: tabular-nums;
+}
+
+.crm-price-review__resume,
+.crm-price-dialog__resume {
+  display: grid;
+  gap: 8px;
+  padding: 10px 12px;
+  border: 1px solid var(--crm-line);
+  border-radius: 6px;
+  background: rgba(39, 48, 39, 0.03);
+  color: var(--crm-muted);
+  font-size: 0.82rem;
+}
+
+.crm-price-review__bookings,
+.crm-price-dialog__bookings {
+  margin: 14px 0 0;
+  padding: 11px 14px;
+  border: 1px solid rgba(192, 142, 58, 0.35);
+  border-radius: 6px;
+  background: rgba(192, 142, 58, 0.12);
+  color: #7a5a00;
+  font-size: 0.86rem;
+  font-weight: 600;
+  line-height: 1.45;
+}
+
+.crm-price-review__empty,
+.crm-price-dialog__empty {
+  margin: 14px 0;
+  color: var(--crm-muted);
+  font-size: 0.88rem;
+  font-style: italic;
+}
+
+/* Stay Check */
+.crm-stay-check {
+  display: grid;
+  gap: 16px;
+  max-width: 960px;
+}
+
+.crm-stay-check__form {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(140px, 1fr));
+  align-items: end;
+  gap: 12px;
+}
+
+.crm-stay-check__form button[type="submit"] {
+  align-self: end;
+  min-height: 42px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.crm-stay-check__result {
+  display: grid;
+  gap: 10px;
+  margin-top: 6px;
+}
+
+.crm-stay-check__total {
+  display: block;
+  color: var(--crm-moss);
+  font-size: 2rem;
+  font-weight: 700;
+  line-height: 1.1;
+  font-variant-numeric: tabular-nums;
+}
+
+.crm-stay-check__summary {
+  margin: 0;
+  color: var(--crm-muted);
+  font-size: 0.88rem;
+}
+
+.crm-stay-check__table {
+  width: 100%;
+  max-width: 720px;
+  border-collapse: separate;
+  border-spacing: 0;
+  border: 1px solid var(--crm-line);
+  border-radius: 6px;
+  overflow: hidden;
+  background: #fff;
+  margin-top: 6px;
+  font-size: 0.86rem;
+}
+
+.crm-stay-check__table th,
+.crm-stay-check__table td {
+  padding: 9px 12px;
+  border-bottom: 1px solid var(--crm-line);
+}
+
+.crm-stay-check__table tbody tr:last-child td {
+  border-bottom: 0;
+}
+
+.crm-stay-check__table thead th {
+  background: var(--crm-sand);
+  color: var(--crm-ink);
+  font-size: 0.76rem;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.03em;
+  text-align: left;
+}
+
+.crm-stay-check__table td {
+  color: var(--crm-ink);
+}
+
+.crm-stay-check__table th:nth-child(n+3),
+.crm-stay-check__table td:nth-child(n+3) {
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+
+.crm-stay-check__table td:last-child {
+  font-weight: 700;
+}
+
+/* Holiday items */
+.crm-holiday-item__night {
+  display: block;
+  color: var(--crm-muted);
+  font-size: 0.76rem;
+  margin-top: 2px;
+}
+
+@media (max-width: 768px) {
+  .crm-price-dialog .crm-dialog__panel {
+    padding: 16px 14px 0;
+  }
+
+  .crm-price-dialog .crm-dialog-actions {
+    padding: 12px 0 16px;
+  }
+
+  .crm-price-dialog__dates {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .crm-chip,
+  .crm-price-grid--edit td.crm-price-grid__cell input {
+    transition: none;
+  }
 }
 
 .crm-pricing-card--holidays {
@@ -3666,7 +4280,7 @@ h2 {
 
 .crm-holiday-item {
   display: grid;
-  grid-template-columns: auto minmax(0, 1fr) auto;
+  grid-template-columns: minmax(0, 1fr) auto;
   align-items: center;
   gap: 12px;
   border: 1px solid var(--crm-line);

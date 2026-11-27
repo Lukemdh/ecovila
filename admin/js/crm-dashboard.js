@@ -2616,6 +2616,48 @@
         });
       }, REALTIME_RELOAD_DEBOUNCE_MS);
     };
+    let pricingReload = null;
+    let pricingScheduled = false;
+    let pricingPending = false;
+    const recentPricingChangeIds = [];
+    const pricingChanged = (id) => {
+      if (id != null) {
+        if (recentPricingChangeIds.includes(id)) return;
+        recentPricingChangeIds.push(id);
+        if (recentPricingChangeIds.length > 20) recentPricingChangeIds.shift();
+      }
+      if (!qs('[data-panel="dashboard"]')?.classList.contains('is-active')) {
+        state.needsReloadOnActivate = true;
+        return;
+      }
+      // Changes arriving during a read need one trailing reload.
+      pricingPending = true;
+      if (pricingReload || pricingScheduled) return;
+      pricingScheduled = true;
+      Promise.resolve().then(async () => {
+        // Coalesce notifications queued before this read.
+        await Promise.resolve();
+        pricingScheduled = false;
+        if (!qs('[data-panel="dashboard"]')?.classList.contains('is-active')) {
+          state.needsReloadOnActivate = true;
+          return;
+        }
+        pricingPending = false;
+        pricingReload = state.reload()
+          .catch((error) => context.setAlert(error?.message || 'Dashboardul nu s-a putut actualiza.'))
+          .finally(() => {
+            pricingReload = null;
+            if (pricingPending) pricingChanged();
+          });
+      });
+    };
+    root.document.addEventListener('ecovila:pricing-changed', (event) => pricingChanged(event?.detail?.id));
+    if (typeof root.BroadcastChannel === 'function') {
+      state.pricingChannel = new root.BroadcastChannel('ecovila-pricing');
+      state.pricingChannel.onmessage = (event) => {
+        if (event.data?.type === 'changed') pricingChanged(event.data.id);
+      };
+    }
     context.client
       .channel('crm-dashboard-reservations')
       .on('postgres_changes', { event: '*', schema: 'public', table: 'reservations' }, scheduleRealtimeReload)

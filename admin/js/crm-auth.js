@@ -9,6 +9,9 @@
   const STAFF_USERNAME_DOMAIN = 'crm.ecovila.local';
   const AUTH_COOKIE_PREFIX = 'ecovila_crm_auth_';
   const AUTH_COOKIE_PATH = '/admin';
+  // app_metadata.role values allowed into the CRM. Each role's tabs live in
+  // crm-app.js ROLE_TABS; its data access is granted per role in RLS.
+  const CRM_ROLES = Object.freeze(['diana', 'angela', 'spa']);
 
   function getHelpers() {
     return root.EcoVilaSupabase;
@@ -172,7 +175,7 @@
     }
 
     const role = getRole(session);
-    if (!['diana', 'angela'].includes(role)) {
+    if (!CRM_ROLES.includes(role)) {
       await client.auth.signOut();
       clearCrmAuthStorage(root.document, root.localStorage);
       root.location.href = LOGIN_PATH;

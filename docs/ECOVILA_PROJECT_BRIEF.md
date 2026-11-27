@@ -154,7 +154,7 @@ Logo and photos will be placed in the project folder by the client. Use placehol
 |Type|Internal ID|Room Numbers|Max Capacity|Min Billing Floor|Auto-assign Direction|
 |-|-|-|-|-|-|
 |Căsuță Mică (small villa)|`small`|1–8 (8 rooms)|2 adults + 2 kids|2 adults|Decreasing (8 first, 1 last)|
-|Căsuță Mare (big villa)|`large`|9–15 (7 rooms)|4 adults + 2 kids|3 adults|Increasing (9 first, 15 last)|
+|Căsuță Mare (big villa)|`large`|9–15 (7 rooms)|4 adults + 2 kids|4 adults|Increasing (9 first, 15 last)|
 |Cameră în Hotel (hotel room)|`hotel`|16–25 (10 rooms)|2 adults + 2 kids|2 adults|Increasing (16 first, 25 last)|
 
 **Total: 25 rooms.**
@@ -187,11 +187,11 @@ These rules apply per accommodation unit, **regardless of how many people actual
 
   * 1 adult alone → charged as 2 adults
   * 1 adult + 1 kid → kid is charged at adult rate (fills the 2nd adult slot)
-* **Căsuță mare** → always bill minimum 3 adults
+* **Căsuță mare** → always bill minimum 4 adults
 
-  * 2 adults + 2 kids → 1 kid charged at adult rate, 1 kid at kid rate
-  * 2 adults + 1 kid → kid charged at adult rate (fills the 3rd adult slot)
-  * 1 adult + 2 kids → 2 kids charged at adult rate (fills 2nd and 3rd adult slots)
+  * 2 adults + 2 kids → bills 4 adults
+  * 2 adults + 1 kid → bills 4 adults
+  * 1 adult + 2 kids → bills 4 adults
 * **Kids-only bookings are not allowed** through the public website. The website must show an error if 0 adults are selected. Diana can override this in the CRM.
 
 ### Night-Based Pricing (MDL per person per night)
@@ -207,11 +207,11 @@ These rules apply per accommodation unit, **regardless of how many people actual
 |3+ nights|Weekday|900|700|
 |3+ nights|Weekend / Holiday|1100|800|
 
-**Mixed-stay rule:** The price **tier** (1 / 2 / 3+) is determined by the **total number of nights** in the stay. Within that tier, each individual night is billed at weekday or weekend/holiday rate depending on the next morning: if the next day is Saturday, Sunday, or a manually marked holiday, that night is premium.
+**Mixed-stay rule:** The price **tier** (1 / 2 / 3+) is determined by the **total number of nights** in the stay. Within that tier, a night is premium when the following morning is Sunday or a recurring holiday. Friday→Saturday is otherwise weekday-priced. The examples below use the displayed historical tier-3 matrix and assume no recurring holidays on the weekday mornings.
 
 Example: 3-night stay, Friday–Monday. Tier = 3+ nights.
 
-* Friday night → holiday rate → adult 1100
+* Friday night → weekday rate → adult 900
 * Saturday night → holiday rate → adult 1100
 * Sunday night → weekday rate → adult 900
 → Sunday-to-Monday is billed at the standard weekday rate unless Monday is manually marked as a holiday
@@ -220,7 +220,7 @@ Example: 3-night stay, Wednesday–Saturday. Tier = 3+ nights.
 
 * Wednesday night → weekday rate → adult 900
 * Thursday night → weekday rate → adult 900
-* Friday night → holiday rate → adult 1100
+* Friday night → weekday rate → adult 900
 
 Example: if May 1 is manually marked as a holiday:
 
@@ -229,18 +229,18 @@ Example: if May 1 is manually marked as a holiday:
 
 ### Weekends vs Holidays
 
-* **Weekend-rate nights** (Friday-to-Saturday and Saturday-to-Sunday) are always premium rate — hardcoded.
-* **Sunday-to-Monday nights** are standard weekday rate unless Monday is manually added as a holiday.
-* **Holidays** are stored in a database table (`holidays`) as the free day dates and can be added/removed by Diana from the CRM settings. The night before a holiday is premium.
+* **Weekend-rate nights** (Saturday-to-Sunday) are always premium rate — hardcoded. Friday-to-Saturday is otherwise weekday-priced, unless Saturday is a recurring holiday.
+* **Sunday-to-Monday nights** are standard weekday rate unless Monday is a recurring holiday.
+* **Holidays** are stored in a database table (`holidays`) as recurring month-day rules (the stored year is ignored) and can be added/removed by Diana from "Sărbători anuale" in the CRM. The night before a holiday is premium.
 * **Weekend-rate nights are NOT shown** in Diana's holiday list — only manually added holiday dates appear there.
 
 ### Price Table in Database
 
-Prices are stored in a `pricing\\\_tiers` table. Diana can update prices from the CRM with an **effective date**:
+ADR-120 replaces the raw effective-date editor with **Perioade**, **Verifică un sejur**, and **Sărbători anuale**. Diana manages standard and special periods through the pricing RPCs; `pricing_tiers` remains the booking engine's compiled projection. Migration and admin upload are pending owner sign-off.
 
-* New prices apply to all **future reservations** created on or after the effective date.
-* **Existing reservations are never retroactively repriced**, even if the stay is after the effective date.
-* Diana can see the currently active prices and any upcoming scheduled price changes.
+* Each stay night uses the newest matching tier/day-type row with `effective_from <=` that night's date; if none exists, the engine uses the earliest matching row.
+* Saving prices does not retroactively update reservation totals.
+* Diana can see current, scheduled, and completed periods; the current standard resumes automatically after a special period ends.
 
 \---
 
@@ -267,7 +267,7 @@ effective\\\_from date NOT NULL
 created\\\_at timestamptz DEFAULT now()
 ```
 
-*Query: for a given booking date, use the pricing row with the highest `effective\\\_from` that is <= today's date (the date the reservation is being created).*
+*Query: each stay night uses the newest matching tier/day-type row with `effective_from <=` that night's date; if none exists, use the earliest matching row. Saving prices does not retroactively update reservation totals.*
 
 ### Table: `holidays`
 
@@ -571,22 +571,25 @@ Results shown as cards in sidebar: name, dates, room, status. Clicking a result 
 
 #### 4\. Setări (Settings)
 
-Two subsections:
+ADR-120 replaces the raw effective-date editor with three Prețuri sub-views. Migration and admin upload are pending owner sign-off.
 
-**A. Prețuri**
+**A. Perioade**
 
-* Table showing all current active prices (6 rows: 1 night weekday/weekend, 2 nights weekday/weekend, 3+ nights weekday/weekend).
-* Diana can edit any price cell.
-* Below the table: **"Data intrării în vigoare"** date picker. Default = today.
-* **"Salvează Prețuri"** button — saves new pricing row with effective date.
-* Below: shows upcoming scheduled price changes if any exist.
+* Diana manages permanent **"Tarif standard"** and temporary **"Perioadă specială"** periods through the pricing RPCs. `pricing_tiers` remains the booking engine's compiled projection.
+* Shows current, scheduled, and completed periods, with split/end controls for ongoing periods and automatic standard-rate resumption after a special period.
+* Period saves and archives require a dry-run review before confirmation. Review shows changed rates and a positive count of overlapping, non-cancelled reservation rows when available; a failed count shows an unavailable message and does not block confirmation.
 * Note displayed: *"Rezervările existente nu vor fi afectate de modificări de preț."*
 
-**B. Zile de Sărbătoare**
+**B. Verifică un sejur**
 
-* List of all currently marked holidays (date + label). Weekends not shown here.
+* Tests a stay quote using accommodation type, dates, adults, child ages, and unit count through `calculateStayPrice`.
+
+**C. Sărbători anuale**
+
+* List of recurring holidays (month-day + label). Weekends not shown here.
 * **"Adaugă zi"** form: date picker + label input + "Adaugă" button.
 * Each existing entry has a **"Șterge"** button.
+* Holiday additions and deletions execute directly without a dry-run review.
 
 \---
 
@@ -863,7 +866,7 @@ Supabase Edge Functions (deployed to Supabase, NOT tophost):
 7. Online payments: Maib MIA for normalized `+373` numbers, Maib card flow otherwise; signed `maib-callback` confirms payment
 8. Room auto-assign: căsuță mică decreasing (8→1), căsuță mare + hotel increasing
 9. If guest explicitly chose room number: Diana sees warning + must type "schimba" before any room swap in CRM
-10. Pricing is locked at booking creation time — price changes never affect existing reservations
+10. Each stay night uses the newest matching tier/day-type row with `effective_from <=` that night's date, or the earliest matching row if none exists. Saving prices does not retroactively update reservation totals.
 11. Cancellation: guest can cancel online when there are at least 7 calendar days before arrival, or less than 2 hours have passed since reservation creation; cash-paid reservations are reimbursed only at the EcoVila office; Diana-initiated CRM MAIB cancellations can refund regardless of the public online window
 12. All SMS/email via Edge Functions (never from browser — API keys stay server-side)
 13. CRM is desktop-only, Romanian-only, Supabase Auth protected
