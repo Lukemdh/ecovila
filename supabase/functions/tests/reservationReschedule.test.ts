@@ -95,9 +95,9 @@ Deno.test('multi-villa group keeps both villas and never double-assigns', () => 
 });
 
 Deno.test('reschedule SMS stays within one segment for every language and month', () => {
-  // RO/EN are GSM-7 (<=160); RU is Cyrillic UCS-2 (<=140). Walk every month with a
+  // RO/EN are GSM-7 (<=160); RU is Cyrillic UCS-2: two segments, 67 chars each (<=134). Walk every month with a
   // two-digit day so the longest localized month name is exercised.
-  const limits: Record<string, number> = { ro: 160, ru: 140, en: 160 };
+  const limits: Record<string, number> = { ro: 160, ru: 134, en: 160 };
 
   for (let month = 1; month <= 12; month += 1) {
     const mm = String(month).padStart(2, '0');

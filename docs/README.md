@@ -276,8 +276,10 @@ The 2026-09-28/29 read-only audit and rollback details are in ADR-114/115/116 an
 - **Cron:** schedule `expire-cash-reservations` and `send-reminders` (and the Maib
   session-expiry cron added by migration) passing `ECOVILA_CRON_SECRET`. Both expect a
   frequent (~1-minute) cadence: the cash-expiry warning window is ~2 minutes wide, and
-  `send-reminders` self-gates the daily arrival reminder to 10:00 Europe/Chisinau
-  (`_shared/reminders.ts`) so guests are not messaged overnight.
+  `send-reminders` self-gates the daily arrival reminder to 10:00–21:00 Europe/Chisinau
+  (`_shared/reminders.ts`) so guests are not messaged overnight. Each
+  `expire-cash-reservations` run also retries failed payment-confirmation and cash-expiry
+  notifications (`_shared/notificationRetries.ts`, ADR-122).
 
 See `docs/superpowers/plans/` and `docs/ECOVILA_PROJECT_BRIEF.md` for the
 production rollout checklists (Steps 10–12).

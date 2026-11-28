@@ -14,6 +14,7 @@ import {
   mapNotificationOwners,
 } from '../_shared/notifications.ts';
 import { withRoomFields } from '../_shared/reservations.ts';
+import { retryFailedNotifications } from '../_shared/notificationRetries.ts';
 import type { NotificationReservation } from '../_shared/notifications.ts';
 import type { SupabaseClient, SupabaseQueryResult } from '../_shared/supabaseAdmin.ts';
 
@@ -152,12 +153,21 @@ Deno.serve(async (request) => {
     // settlement crashed mid-way must settle here, not be expired below.
     const settledBackstop = await settleUnprocessedPaidPayments(client, now);
     const expiredMaibSessions = await expireStaleMaibSessions(client, now);
+    // Resend payment confirmations / cash-expiry notices whose SMS failed. Last, and
+    // never allowed to break the expiry run itself.
+    const notificationRetries = await retryFailedNotifications(client).catch((error) => {
+      console.error('Notification retry sweep failed', error);
+      return [{
+        error: error instanceof Error ? error.message : 'Notification retry sweep failed.',
+      }];
+    });
 
     return jsonResponse(
       {
         expired: cancelledIds.length,
         reservationIds: cancelledIds,
         notificationResults,
+        notificationRetries,
         settledBackstop,
         expiredMaibSessions,
       },

@@ -7,21 +7,19 @@ import {
   readJson,
   requireStaffRole,
 } from '../_shared/http.ts';
-import { sendEmail, sendSms } from '../_shared/providers.ts';
 import { createServiceClient } from '../_shared/supabaseAdmin.ts';
 import {
   aggregateRoomLabel,
   buildCancellationEmail,
   cancellationConfirmationSms,
+  dispatchImmediateNotificationOnce,
   mapNotificationOwners,
-  markNotificationEventFailed,
-  markNotificationEventSent,
   normalizeEmailLang,
-  reserveNotificationEvent,
   titleCaseName,
 } from '../_shared/notifications.ts';
 import type { NotificationMessage } from '../_shared/notifications.ts';
 import { getSiteUrl } from '../_shared/env.ts';
+import { excludeEarlierPartialCancellations } from '../_shared/reservations.ts';
 import type { SupabaseClient, SupabaseQueryResult } from '../_shared/supabaseAdmin.ts';
 import { aggregateRefundQuotes, refundCountsTowardGuestNotice } from '../_shared/refundIntents.ts';
 import { type MaibRefundRow, quoteFromRefundRow } from '../_shared/refunds.ts';
@@ -52,6 +50,7 @@ type CancelledReservationRow = {
   guest_language?: string | null;
   check_in: string;
   check_out: string;
+  cancellation_reason?: string | null;
   rooms?: RoomRow | RoomRow[] | null;
 };
 
@@ -59,6 +58,9 @@ type NotificationResult = {
   reservationId: string;
   sent: boolean;
   skipped_duplicate?: boolean;
+  retry_pending?: boolean;
+  abandoned?: boolean;
+  emailDelivered?: boolean;
   result?: Record<string, unknown>;
   error?: string;
 };
@@ -127,7 +129,7 @@ async function loadCancelledReservations(
   input: { bookingGroupId: string; reservationId: string },
 ) {
   const columns =
-    'id, booking_group_id, guest_first_name, guest_last_name, guest_phone, guest_email, guest_language, check_in, check_out, rooms(number, type)';
+    'id, booking_group_id, guest_first_name, guest_last_name, guest_phone, guest_email, guest_language, check_in, check_out, cancellation_reason, rooms(number, type)';
 
   if (input.bookingGroupId) {
     const { data, error } = await table<CancelledReservationRow[]>(client, 'reservations')
@@ -136,7 +138,7 @@ async function loadCancelledReservations(
       .eq('payment_status', 'cancelled');
 
     if (error) throw new Error(error.message);
-    return data || [];
+    return excludeEarlierPartialCancellations(data || []);
   }
 
   const { data, error } = await table<CancelledReservationRow[]>(client, 'reservations')
@@ -165,42 +167,17 @@ async function notifyCancelledReservations(
       continue;
     }
 
-    try {
-      const reserved = await reserveNotificationEvent(client, reservation.id, EVENT_TYPE, {
-        source: 'crm',
-      });
-      if (!reserved) {
-        results.push({ reservationId: reservation.id, sent: false, skipped_duplicate: true });
-        continue;
-      }
-
-      const message = composeCancellation(reservation, group, refundNotice);
-      const [sms, email] = await Promise.allSettled([
-        message.sms ? sendSms(message.sms) : Promise.resolve({ skipped: true }),
-        sendEmail(message.email),
-      ]);
-      const result = {
-        sms: sms.status === 'fulfilled' ? sms.value : { error: providerError(sms.reason) },
-        email: email.status === 'fulfilled' ? email.value : { error: providerError(email.reason) },
-      };
-      await markNotificationEventSent(client, reservation.id, EVENT_TYPE, result);
-      results.push({
-        reservationId: reservation.id,
-        sent: sms.status === 'fulfilled' || email.status === 'fulfilled',
-        result,
-        skipped_duplicate: false,
-      });
-    } catch (error) {
-      console.error('CRM cancellation notification failed', error);
-      await markNotificationEventFailed(client, reservation.id, EVENT_TYPE, error).catch(
-        (recordError) => console.error('CRM cancellation notification record failed', recordError),
-      );
-      results.push({
-        reservationId: reservation.id,
-        sent: false,
-        error: error instanceof Error ? error.message : 'Notification failed.',
-      });
+    const outcome = await dispatchImmediateNotificationOnce(
+      client,
+      reservation.id,
+      EVENT_TYPE,
+      () => composeCancellation(reservation, group, refundNotice),
+      { source: 'crm' },
+    );
+    if (outcome.error) {
+      console.error('CRM cancellation notification failed', outcome.error);
     }
+    results.push({ reservationId: reservation.id, ...outcome });
   }
 
   return results;
@@ -254,10 +231,6 @@ function composeCancellation(
       html: email.html,
     },
   };
-}
-
-function providerError(error: unknown) {
-  return error instanceof Error ? error.message : String(error || 'Provider request failed.');
 }
 
 type RefundNotice = {

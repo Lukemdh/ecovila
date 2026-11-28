@@ -33,16 +33,14 @@ import {
   buildCancellationEmail,
   buildPartialCancellationEmail,
   cancellationConfirmationSms,
+  dispatchImmediateNotificationOnce,
   mapNotificationOwners,
-  markNotificationEventFailed,
-  markNotificationEventSent,
   normalizeEmailLang,
   partialCancellationSms,
-  reserveNotificationEvent,
   titleCaseName,
 } from '../_shared/notifications.ts';
 import type { NotificationMessage } from '../_shared/notifications.ts';
-import { sendEmail, sendSms } from '../_shared/providers.ts';
+import { PARTIAL_CANCELLATION_REASON } from '../_shared/reservations.ts';
 import { getSiteUrl } from '../_shared/env.ts';
 import type { SupabaseClient, SupabaseQueryResult } from '../_shared/supabaseAdmin.ts';
 
@@ -112,6 +110,9 @@ type NotificationResult = {
   reservationId: string;
   sent: boolean;
   skipped_duplicate?: boolean;
+  retry_pending?: boolean;
+  abandoned?: boolean;
+  emailDelivered?: boolean;
   result?: Record<string, unknown>;
   error?: string;
 };
@@ -394,7 +395,7 @@ async function cancelSelectedReservations(
   const { data, error } = await (client as unknown as RpcClient).rpc('cancel_reservation_rows', {
     p_booking_group_id: bookingGroupId,
     p_reservation_ids: reservationIds,
-    p_reason: 'Anulare parțială din CRM',
+    p_reason: PARTIAL_CANCELLATION_REASON,
     // Claiming the payment's single refund slot in the same transaction is what
     // makes the preflight check safe: without it, a guest cancellation
     // scheduling its own refund between the check and the execution would be
@@ -553,41 +554,17 @@ async function notifyGuest(
   const owner = input.cancelled.find((row) => row.id === ownerId) || input.cancelled[0];
   if (!owner) return [];
 
-  try {
-    const reserved = await reserveNotificationEvent(client, owner.id, EVENT_TYPE, {
-      source: 'crm_partial_cancel',
-    });
-    if (!reserved) {
-      return [{ reservationId: owner.id, sent: false, skipped_duplicate: true }];
-    }
-
-    const message = composeMessage(owner, input);
-    const [sms, email] = await Promise.allSettled([
-      message.sms ? sendSms(message.sms) : Promise.resolve({ skipped: true }),
-      sendEmail(message.email),
-    ]);
-    const result = {
-      sms: sms.status === 'fulfilled' ? sms.value : { error: providerError(sms.reason) },
-      email: email.status === 'fulfilled' ? email.value : { error: providerError(email.reason) },
-    };
-    await markNotificationEventSent(client, owner.id, EVENT_TYPE, result);
-    return [{
-      reservationId: owner.id,
-      sent: sms.status === 'fulfilled' || email.status === 'fulfilled',
-      result,
-      skipped_duplicate: false,
-    }];
-  } catch (error) {
-    console.error('Partial cancellation notification failed', error);
-    await markNotificationEventFailed(client, owner.id, EVENT_TYPE, error).catch((recordError) =>
-      console.error('Partial cancellation notification record failed', recordError)
-    );
-    return [{
-      reservationId: owner.id,
-      sent: false,
-      error: error instanceof Error ? error.message : 'Notification failed.',
-    }];
+  const outcome = await dispatchImmediateNotificationOnce(
+    client,
+    owner.id,
+    EVENT_TYPE,
+    () => composeMessage(owner, input),
+    { source: 'crm_partial_cancel' },
+  );
+  if (outcome.error) {
+    console.error('Partial cancellation notification failed', outcome.error);
   }
+  return [{ reservationId: owner.id, ...outcome }];
 }
 
 function composeMessage(
@@ -676,10 +653,6 @@ function composeMessage(
     },
     email: { ...email, subject: built.subject, text: built.text, html: built.html },
   };
-}
-
-function providerError(error: unknown) {
-  return error instanceof Error ? error.message : String(error || 'Provider request failed.');
 }
 
 function publicQuote(quote: RefundQuote) {

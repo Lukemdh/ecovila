@@ -154,8 +154,12 @@ cleanup consistent with these. Update this file if a convention is deliberately 
   `cancellation_tokens.token` column is an open exception tracked as S-10.
 - Declare each function's `verify_jwt` in `supabase/config.toml`. Public/cron
   functions (`verify_jwt = false`) must enforce their own signature or shared-secret.
-- A notification that must survive provider failures belongs in a cron-swept function, not inline in
-  a request path: only a repeating caller can re-enter `dispatchScheduledNotificationOnce`, and
+- A notification that must survive provider failures needs a repeating caller: either a cron-swept
+  function, or a request-path send through `dispatchImmediateNotificationOnce` whose event type the
+  `expire-cash-reservations` retry sweep covers (`_shared/notificationRetries.ts`, ADR-122 — today
+  `payment_confirmation` and `cash_expired`). Never write `delivery_status = 'sent'` for a message
+  whose SMS failed; record it `failed` so it can be re-claimed. Only a repeating caller can re-enter
+  `dispatchScheduledNotificationOnce`, and
   `create-reservation` in particular commits reservations, cancellation tokens and the manage token
   as separate statements, so awaiting a provider after them can strand a booking behind a failed
   response. A cron sweep also catches staff-created bookings, which are a direct table insert and
@@ -166,7 +170,11 @@ cleanup consistent with these. Update this file if a convention is deliberately 
   idempotent: rely on `notification_events` dedup and gate time-of-day behaviour in code,
   not on the cron cadence. Business-hour logic uses the `Europe/Chisinau` zone
   (`_shared/reminders.ts`), so it stays DST-correct without changing the schedule. Arrival
-  reminders are held until `ARRIVAL_REMINDER_LOCAL_HOUR` (10:00) local — see ADR-019.
+  reminders go out between `ARRIVAL_REMINDER_LOCAL_HOUR` (10:00) and
+  `ARRIVAL_REMINDER_END_LOCAL_HOUR` (21:00) local — see ADR-019 and ADR-122.
+- Guest SMS length: a GSM-7 segment is 160 characters, a UCS-2 (Cyrillic, diacritics, U+00A0)
+  segment 70, and split messages 153 / 67 per part. RO/EN copy stays GSM-7 and one segment; RU copy
+  is bounded at 134 characters (two segments) in tests.
 - Staff-only functions must `await requireStaffRole(request, [...])`; the helper validates
   the bearer token through Supabase Auth and reads `app_metadata.role` only from the
   verified user object. Do not parse JWT payloads by hand for authorization decisions.

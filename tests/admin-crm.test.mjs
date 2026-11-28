@@ -1590,6 +1590,99 @@ describe('EcoVila Step 9 CRM', () => {
     assert.equal(notify[1].reservationId, 'reservation-paid-card');
   });
 
+  it('warns staff when the cancellation SMS did not reach the guest', async () => {
+    async function cancelWith(notificationResults) {
+      const elements = new Map();
+      const dialog = createFakeElement('dialog');
+      dialog.showModal = () => {};
+      dialog.close = () => {};
+      const fields = {
+        '[data-edit-check-in]': createFakeElement('input'),
+        '[data-edit-check-out]': createFakeElement('input'),
+        '[data-edit-adults]': createFakeElement('input'),
+        '[data-edit-kids-ages]': createFakeElement('input'),
+        '[data-edit-name]': createFakeElement('input'),
+        '[data-edit-phone]': createFakeElement('input'),
+        '[data-edit-notes]': createFakeElement('textarea'),
+        '[data-edit-payment]': createFakeElement('p'),
+        '[data-edit-total]': createFakeElement('strong'),
+        '[data-send-payment-confirmation]': createFakeElement('button'),
+        '[data-delete-reservation]': createFakeElement('button'),
+        '[data-refund-full-override]': createFakeElement('input'),
+      };
+      dialog.querySelector = (selector) => fields[selector] || null;
+      elements.set('[data-reservation-dialog]', dialog);
+      const { EcoVilaCrmCalendar } = loadAdminModule('admin/js/crm-calendar.js');
+      const { EcoVilaCrmDashboard } = loadAdminModule('admin/js/crm-dashboard.js', {
+        confirm: () => true,
+        document: {
+          createElement: createFakeElement,
+          querySelector: (selector) => elements.get(selector) || null,
+          querySelectorAll: () => [],
+          addEventListener() {},
+          documentElement: createFakeElement('html'),
+        },
+        EcoVilaCrmApp: { formatMDL: (amount) => `${amount} MDL` },
+        EcoVilaCrmCalendar,
+        EcoVilaSupabase: {
+          async updateReservationGroup() {
+            return {};
+          },
+          async updateReservation() {
+            return {};
+          },
+          async notifyReservationCancellation() {
+            return { ok: true, notificationResults };
+          },
+        },
+      });
+      let alert = 'unset';
+      EcoVilaCrmDashboard.initStateForTests({
+        context: { client: {}, setAlert(message) { alert = message; } },
+        reload: async () => {},
+      });
+      EcoVilaCrmDashboard.openReservation({
+        id: 'reservation-b',
+        booking_group_id: 'group-b',
+        check_in: '2026-06-10',
+        check_out: '2026-06-12',
+        adults: 2,
+        kids_ages: [],
+        guest_first_name: 'Ana',
+        guest_last_name: 'Lungu',
+        guest_phone: '+37368983660',
+        notes: '',
+        payment_type: 'cash',
+        payment_status: 'pending',
+        total_price: 4200,
+      });
+      await fields['[data-delete-reservation]'].onclick();
+      return alert;
+    }
+
+    // The function answers 200 even when the SMS provider failed; the owner's
+    // result carries the error, the other villa of the group is a plain skip.
+    assert.equal(
+      await cancelWith([
+        { reservationId: 'a', sent: false, error: 'SMS provider failed: 503', emailDelivered: true },
+        { reservationId: 'b', sent: false, skipped_duplicate: true },
+      ]),
+      'Rezervarea a fost anulată. SMS-ul către client NU a plecat (doar emailul) — sună-l.',
+    );
+    assert.equal(
+      await cancelWith([{ reservationId: 'a', sent: false, error: 'SMS provider failed: 503' }]),
+      'Rezervarea a fost anulată. Clientul NU a putut fi anunțat automat — sună-l.',
+    );
+    // Delivered: one owner send plus non-owner skips is no warning at all.
+    assert.equal(
+      await cancelWith([
+        { reservationId: 'a', sent: true },
+        { reservationId: 'b', sent: false, skipped_duplicate: true },
+      ]),
+      '',
+    );
+  });
+
   it('stops CRM deletion when the second confirmation is declined', async () => {
     const deleteButton = createFakeElement('button');
     const dialog = createFakeElement('dialog');

@@ -10,7 +10,6 @@ import {
   sumUnrefundedDifferenceAmount,
 } from '../_shared/paymentLinks.ts';
 import { assertRateLimit, RATE_LIMITS, rateLimitIp } from '../_shared/rateLimit.ts';
-import { sendEmail, sendSms } from '../_shared/providers.ts';
 import {
   groupReservations,
   hashManageToken,
@@ -23,6 +22,7 @@ import {
   aggregateRoomLabel,
   buildCancellationEmail,
   cancellationConfirmationSms,
+  dispatchImmediateNotificationOnce,
   mapNotificationOwners,
   normalizeEmailLang,
   titleCaseName,
@@ -82,6 +82,9 @@ type CancellationNotificationResult = {
   reservationId: string;
   sent: boolean;
   skipped_duplicate?: boolean;
+  retry_pending?: boolean;
+  abandoned?: boolean;
+  emailDelivered?: boolean;
   result?: Record<string, unknown>;
   error?: string;
 };
@@ -394,112 +397,27 @@ async function notifyCancelledReservations(
       continue;
     }
 
-    try {
-      const reserved = await reserveNotificationEvent(client, reservation.id, 'guest_cancellation');
-      if (!reserved) {
-        results.push({ reservationId: reservation.id, sent: false, skipped_duplicate: true });
-        continue;
-      }
-
-      const message = composeCancellationConfirmation(
-        reservation,
-        group,
-        refundTotal,
-        refundEta,
-        accommodationDifferenceVerification,
-      );
-      const [sms, email] = await Promise.allSettled([
-        message.sms ? sendSms(message.sms) : Promise.resolve({ skipped: true }),
-        sendEmail(message.email),
-      ]);
-      const result = {
-        sms: sms.status === 'fulfilled' ? sms.value : { error: providerError(sms.reason) },
-        email: email.status === 'fulfilled' ? email.value : { error: providerError(email.reason) },
-      };
-      await markNotificationEventSent(client, reservation.id, 'guest_cancellation', result);
-      results.push({
-        reservationId: reservation.id,
-        sent: sms.status === 'fulfilled' || email.status === 'fulfilled',
-        result,
-        skipped_duplicate: false,
-      });
-    } catch (error) {
-      console.error('Guest cancellation notification failed', error);
-      await markNotificationEventFailed(client, reservation.id, 'guest_cancellation', error).catch(
-        (recordError) =>
-          console.error('Guest cancellation notification record failed', recordError),
-      );
-      results.push({
-        reservationId: reservation.id,
-        sent: false,
-        error: error instanceof Error ? error.message : 'Notification failed.',
-      });
+    const outcome = await dispatchImmediateNotificationOnce(
+      client,
+      reservation.id,
+      'guest_cancellation',
+      () =>
+        composeCancellationConfirmation(
+          reservation,
+          group,
+          refundTotal,
+          refundEta,
+          accommodationDifferenceVerification,
+        ),
+      { source: 'reservation_manage' },
+    );
+    if (outcome.error) {
+      console.error('Guest cancellation notification failed', outcome.error);
     }
+    results.push({ reservationId: reservation.id, ...outcome });
   }
 
   return results;
-}
-
-async function reserveNotificationEvent(
-  client: SupabaseClient,
-  reservationId: string,
-  eventType: string,
-) {
-  const now = new Date().toISOString();
-  const { error } = await table(client, 'notification_events')
-    .insert({
-      reservation_id: reservationId,
-      event_type: eventType,
-      delivery_status: 'reserved',
-      attempt_count: 1,
-      attempted_at: now,
-      metadata: { source: 'reservation_manage' },
-    });
-
-  if (!error) return true;
-  if (error.code === '23505') return false;
-  throw new Error(error.message || 'Could not reserve cancellation notification.');
-}
-
-async function markNotificationEventSent(
-  client: SupabaseClient,
-  reservationId: string,
-  eventType: string,
-  providerResponse: Record<string, unknown>,
-) {
-  const now = new Date().toISOString();
-  const { error } = await table(client, 'notification_events')
-    .update({
-      delivery_status: 'sent',
-      provider_response: providerResponse,
-      completed_at: now,
-      sent_at: now,
-      last_error: null,
-    })
-    .eq('reservation_id', reservationId)
-    .eq('event_type', eventType);
-
-  if (error) throw new Error(error.message || 'Could not mark cancellation notification sent.');
-}
-
-async function markNotificationEventFailed(
-  client: SupabaseClient,
-  reservationId: string,
-  eventType: string,
-  error: unknown,
-) {
-  const { error: updateError } = await table(client, 'notification_events')
-    .update({
-      delivery_status: 'failed',
-      last_error: error instanceof Error ? error.message : 'Notification failed.',
-      completed_at: new Date().toISOString(),
-    })
-    .eq('reservation_id', reservationId)
-    .eq('event_type', eventType);
-
-  if (updateError) {
-    throw new Error(updateError.message || 'Could not mark cancellation notification failed.');
-  }
 }
 
 function composeCancellationConfirmation(
@@ -593,10 +511,6 @@ function accommodationDifferenceVerificationFailureCopy(lang: 'ro' | 'ru' | 'en'
     sms:
       'Nu am putut verifica diferenta de cazare achitata separat. Echipa noastra va va contacta.',
   };
-}
-
-function providerError(error: unknown) {
-  return error instanceof Error ? error.message : String(error || 'Provider request failed.');
 }
 
 function publicQuote(quote: RefundQuote) {

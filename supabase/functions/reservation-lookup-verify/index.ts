@@ -1,6 +1,7 @@
 import { handleCors } from '../_shared/cors.ts';
 import { assertMethod, errorResponse, HttpError, jsonResponse, readJson } from '../_shared/http.ts';
 import {
+  claimVerificationAttempt,
   createManageToken,
   groupReservations,
   hashLookupCode,
@@ -62,16 +63,15 @@ Deno.serve(async (request) => {
       throw new HttpError(401, 'Invalid or expired verification code.');
     }
 
-    if (Number(lookup.attempts || 0) >= LOOKUP_MAX_ATTEMPTS) {
+    // Spend an attempt BEFORE comparing. Reading the counter and writing back
+    // attempts + 1 afterwards let parallel guesses all read the same value, so a
+    // burst of requests could test far more than 5 codes against one lookup.
+    if (!(await claimVerificationAttempt(client, lookup))) {
       throw new HttpError(429, 'Too many verification attempts.');
     }
 
     const expectedHash = await hashLookupCode(lookupId, code);
     if (expectedHash !== lookup.code_hash) {
-      await client
-        .from('reservation_lookup_codes')
-        .update({ attempts: Number(lookup.attempts || 0) + 1 })
-        .eq('id', lookupId);
       throw new HttpError(401, 'Invalid verification code.');
     }
 

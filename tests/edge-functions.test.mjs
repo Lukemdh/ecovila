@@ -268,10 +268,17 @@ describe('EcoVila Step 7 Supabase Edge Functions', () => {
       /dispatchPaymentConfirmationOnce/,
       'Maib confirmation should reserve notification events before sending',
     );
+    // The reserve-then-send claim lives in the shared notification helper, which
+    // also re-claims a failed row so a lost confirmation SMS is retried.
     assert.match(
       bookingSettlement,
-      /delivery_status:\s*'reserved'/,
+      /dispatchImmediateNotificationOnce\(\s*client,\s*owner\.id,\s*'payment_confirmation'/,
       'Maib confirmation should reserve notification events before sending',
+    );
+    assert.match(
+      notifications,
+      /export async function reserveNotificationEvent[\s\S]*delivery_status:\s*'reserved'/,
+      'the shared claim should reserve notification events before sending',
     );
     assert.doesNotMatch(
       createReservation,

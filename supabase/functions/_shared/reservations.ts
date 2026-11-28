@@ -2,6 +2,9 @@ import { HttpError } from './http.ts';
 import type { SupabaseClient, SupabaseQueryResult } from './supabaseAdmin.ts';
 
 export const CASH_EXPIRY_MINUTES = 30;
+// cancellation_reason written by reservation-partial-cancel. reservation-cancel-notify
+// keys on it to leave already-notified villas out of a later full cancellation.
+export const PARTIAL_CANCELLATION_REASON = 'Anulare parțială din CRM';
 
 // A live temporary staff hold (ADR-100) is office + pending + a deadline. It is
 // an internal block on a villa, not a booking the guest made: the guest was told
@@ -282,6 +285,19 @@ export function hasValidPhoneLength(phone: string): boolean {
   if (phone.startsWith('+380')) return /^\+380\d{9}$/.test(phone);
   if (phone.startsWith('+40')) return /^\+40\d{9}$/.test(phone);
   return INTERNATIONAL_PHONE_PATTERN.test(phone);
+}
+
+// Villas dropped earlier by a CRM partial cancellation were already notified by
+// reservation-partial-cancel, which records its message as 'reservation_cancelled'
+// on the lowest of ITS rows. Left in, the lowest of them would own this group
+// notification too, collide with that row on (reservation_id, event_type) and
+// skip — the guest would never hear that the rest of the booking was cancelled.
+// They are also not part of this cancellation, so the message must not list them.
+export function excludeEarlierPartialCancellations<
+  T extends { cancellation_reason?: string | null },
+>(rows: T[]): T[] {
+  const current = rows.filter((row) => row.cancellation_reason !== PARTIAL_CANCELLATION_REASON);
+  return current.length ? current : rows;
 }
 
 export function withRoomFields<T extends ReservationRoomFields>(reservation: T) {

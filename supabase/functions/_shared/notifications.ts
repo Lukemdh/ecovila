@@ -177,6 +177,7 @@ type NotificationEventRow = {
   delivery_status: NotificationDeliveryStatus;
   attempt_count: number;
   attempted_at: string | null;
+  provider_response?: Record<string, unknown> | null;
 };
 
 type NotificationEventPatch = Record<string, unknown>;
@@ -199,7 +200,7 @@ type ScheduledNotificationOptions = {
   dispatch?: typeof dispatchNotification;
 };
 
-const MAX_SCHEDULED_NOTIFICATION_ATTEMPTS = 3;
+export const MAX_SCHEDULED_NOTIFICATION_ATTEMPTS = 3;
 const RESERVED_RETRY_TIMEOUT_MS = 3 * 60 * 1000;
 const SUPPORTED_LANGUAGES = new Set(['ro', 'ru', 'en']);
 
@@ -454,6 +455,29 @@ export function composeCheckinWelcome(
   };
 }
 
+/**
+ * Thrown by dispatchNotification when the SMS fails. `emailDelivered` records
+ * that the email of the SAME attempt did go out, so a retry can resend only the
+ * SMS instead of mailing the guest the same message again.
+ */
+export class NotificationDeliveryError extends Error {
+  emailDelivered: boolean;
+  providerResponse: Record<string, unknown>;
+
+  constructor(message: string, emailDelivered: boolean, providerResponse: Record<string, unknown>) {
+    super(message);
+    this.name = 'NotificationDeliveryError';
+    this.emailDelivered = emailDelivered;
+    this.providerResponse = providerResponse;
+  }
+}
+
+function emailWasDelivered(result: PromiseSettledResult<unknown>) {
+  if (result.status !== 'fulfilled') return false;
+  const value = result.value as { skipped?: unknown } | null;
+  return !(value && typeof value === 'object' && value.skipped);
+}
+
 export async function dispatchNotification(message: NotificationMessage) {
   const [sms, email] = await Promise.allSettled([
     message.sms ? sendSms(message.sms) : Promise.resolve({ skipped: true }),
@@ -464,7 +488,18 @@ export async function dispatchNotification(message: NotificationMessage) {
     const emailDetail = email.status === 'rejected'
       ? `; email: ${providerErrorMessage(email.reason)}`
       : '';
-    throw new Error(`SMS provider failed: ${providerErrorMessage(sms.reason)}${emailDetail}`);
+    const emailDelivered = emailWasDelivered(email);
+    throw new NotificationDeliveryError(
+      `SMS provider failed: ${providerErrorMessage(sms.reason)}${emailDetail}`,
+      emailDelivered,
+      {
+        sms: { error: providerErrorMessage(sms.reason) },
+        email: email.status === 'fulfilled'
+          ? email.value
+          : { error: providerErrorMessage(email.reason) },
+        email_delivered: emailDelivered,
+      },
+    );
   }
 
   // Email-only notification (sms === null): surface a failed email so the
@@ -539,12 +574,14 @@ export async function markNotificationEventFailed(
   error: unknown,
   attemptCount = 1,
   now = new Date(),
+  providerResponse?: Record<string, unknown>,
 ) {
   const { error: updateError } = await notificationEvents(client)
     .update({
       delivery_status: attemptCount >= MAX_SCHEDULED_NOTIFICATION_ATTEMPTS ? 'abandoned' : 'failed',
       last_error: error instanceof Error ? error.message : 'Notification failed.',
       completed_at: now.toISOString(),
+      ...(providerResponse ? { provider_response: providerResponse } : {}),
     })
     .eq('reservation_id', reservationId)
     .eq('event_type', eventType);
@@ -612,7 +649,9 @@ export async function dispatchScheduledNotificationOnce(
   client: SupabaseClient,
   reservationId: string,
   eventType: string,
-  message: NotificationMessage,
+  // A factory is built only once the claim is won, so a caller whose message
+  // needs side effects (minting a manage token) does none on a duplicate.
+  message: NotificationMessage | (() => NotificationMessage | Promise<NotificationMessage>),
   metadata: Record<string, unknown> = {},
   options: ScheduledNotificationOptions = {},
 ) {
@@ -640,20 +679,85 @@ export async function dispatchScheduledNotificationOnce(
   let result: Awaited<ReturnType<typeof dispatchNotification>>;
 
   try {
-    result = await (options.dispatch || dispatchNotification)(message);
+    const built = typeof message === 'function' ? await message() : message;
+    // An earlier attempt already delivered the email and only the SMS failed:
+    // resend the SMS alone. An empty recipient makes sendEmail a no-op.
+    const outgoing = claim.emailDelivered && built.sms
+      ? { ...built, email: { ...built.email, to: '' } }
+      : built;
+    result = await (options.dispatch || dispatchNotification)(outgoing);
+    if (outgoing !== built) {
+      result = { ...result, email: { skipped: true, reason: 'delivered on an earlier attempt' } };
+    }
   } catch (error) {
+    const providerResponse = error instanceof NotificationDeliveryError
+      ? {
+        ...error.providerResponse,
+        email_delivered: claim.emailDelivered || error.emailDelivered,
+      }
+      : claim.emailDelivered
+      ? { email_delivered: true }
+      : undefined;
     await markNotificationEventFailed(
       client,
       reservationId,
       eventType,
       error,
       claim.attemptCount,
+      new Date(),
+      providerResponse,
     );
     throw error;
   }
 
   await markNotificationEventSent(client, reservationId, eventType, result);
   return { sent: true, skipped_duplicate: false, result };
+}
+
+export type ImmediateNotificationOutcome = {
+  sent: boolean;
+  skipped_duplicate: boolean;
+  retry_pending?: boolean;
+  abandoned?: boolean;
+  // True when the SMS failed but the email of the same attempt went out.
+  emailDelivered?: boolean;
+  result?: Awaited<ReturnType<typeof dispatchNotification>>;
+  error?: string;
+};
+
+/**
+ * The staff/guest-triggered counterpart of dispatchScheduledNotificationOnce:
+ * same claim, dedup and failure recording, but a provider failure is returned
+ * instead of thrown, because the action that triggered the message (a
+ * cancellation) has already committed. A failed SMS is recorded as 'failed' —
+ * never 'sent' — so the row tells the truth and a later call may retry it.
+ */
+export async function dispatchImmediateNotificationOnce(
+  client: SupabaseClient,
+  reservationId: string,
+  eventType: string,
+  message: NotificationMessage | (() => NotificationMessage | Promise<NotificationMessage>),
+  metadata: Record<string, unknown> = {},
+  options: ScheduledNotificationOptions = {},
+): Promise<ImmediateNotificationOutcome> {
+  try {
+    const outcome = await dispatchScheduledNotificationOnce(
+      client,
+      reservationId,
+      eventType,
+      message,
+      metadata,
+      options,
+    );
+    return { ...outcome, skipped_duplicate: Boolean(outcome.skipped_duplicate) };
+  } catch (error) {
+    return {
+      sent: false,
+      skipped_duplicate: false,
+      emailDelivered: error instanceof NotificationDeliveryError ? error.emailDelivered : false,
+      error: providerErrorMessage(error),
+    };
+  }
 }
 
 async function claimScheduledNotificationAttempt(
@@ -675,7 +779,7 @@ async function claimScheduledNotificationAttempt(
     );
 
     if (reserved) {
-      return { outcome: 'claimed' as const, attemptCount: 1 };
+      return { outcome: 'claimed' as const, attemptCount: 1, emailDelivered: false };
     }
 
     const concurrentlyClaimed = await readNotificationEvent(client, reservationId, eventType);
@@ -757,7 +861,11 @@ async function claimExistingScheduledNotificationAttempt(
   );
 
   return claimed
-    ? { outcome: 'claimed' as const, attemptCount: nextAttemptCount }
+    ? {
+      outcome: 'claimed' as const,
+      attemptCount: nextAttemptCount,
+      emailDelivered: existing.provider_response?.email_delivered === true,
+    }
     : { outcome: 'retry_pending' as const };
 }
 
@@ -767,7 +875,7 @@ async function readNotificationEvent(
   eventType: string,
 ): Promise<NotificationEventRow | null> {
   const { data, error } = await notificationEvents(client)
-    .select('delivery_status, attempt_count, attempted_at')
+    .select('delivery_status, attempt_count, attempted_at, provider_response')
     .eq('reservation_id', reservationId)
     .eq('event_type', eventType)
     .maybeSingle();
@@ -1037,8 +1145,9 @@ function formatSmsRefundEta(value: string) {
 // Partial cancellation SMS (ADR-104). The plain cancellation SMS would read
 // "your reservation is cancelled" for a booking that is still on — so this one
 // says how many units were dropped, that the stay stands, and the refunded sum.
-// RO/EN stay GSM-7 (no diacritics, one segment); RU is UCS-2 and stays inside
-// 140 characters. Lengths are asserted in tests/reservationManage.test.ts.
+// RO/EN stay GSM-7 (no diacritics, one segment); RU is UCS-2, where a segment
+// holds only 70 characters (67 once split), so it stays within two segments
+// (<=134). Lengths are asserted in tests/partialCancellation.test.ts.
 export function partialCancellationSms(input: {
   cancelledCount: number;
   totalCount: number;
@@ -1104,7 +1213,7 @@ export function bookingChangeSms(input: {
 // Staff reschedule SMS: sent when Diana moves a paid/pending booking to new
 // dates from the CRM. Mirrors bookingConfirmationSms's "date (13.00) - date
 // (10.00)" shape so the guest reads a familiar line. Kept within one segment for
-// RO/EN (<=160 GSM-7) and RU (<=140 UCS-2); the lengths are asserted in
+// RO/EN (<=160 GSM-7) and two for RU (<=134 UCS-2); the lengths are asserted in
 // tests/reservationReschedule.test.ts so an edit that overflows fails CI.
 export function reservationRescheduleSms(input: {
   language: string;
@@ -1167,7 +1276,7 @@ function arrivalReminderSms(language: string) {
 }
 
 // Welcome + complaints-link SMS. Kept within one segment for RO/EN (<=160 GSM-7)
-// and two segments for RU (<=140 UCS-2) per the product brief; the lengths are
+// and two segments for RU (<=134 UCS-2) per the product brief; the lengths are
 // asserted in tests/complaints.test.ts so an edit that overflows fails CI.
 function checkinWelcomeSms(language: string) {
   if (language === 'ru') {

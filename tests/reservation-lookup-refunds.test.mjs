@@ -143,8 +143,8 @@ describe('EcoVila reservation lookup and refunds', () => {
     );
     assert.match(
       cancelFunction,
-      /sendSms[\s\S]*sendEmail/,
-      'managed cancellation should notify guests after cancellation',
+      /dispatchImmediateNotificationOnce\([\s\S]*'guest_cancellation'/,
+      'managed cancellation should notify guests (SMS + email) after cancellation',
     );
     assert.match(
       cancelFunction,

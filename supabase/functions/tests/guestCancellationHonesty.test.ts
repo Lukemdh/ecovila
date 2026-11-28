@@ -599,6 +599,9 @@ function createMockSupabaseForCancellation(options: {
             return Promise.resolve({ data: null, error: null });
           },
           update: () => chain,
+          // The shared claim reads the (reservation_id, event_type) row first.
+          select: () => chain,
+          maybeSingle: () => Promise.resolve({ data: null, error: null }),
           eq: () => chain,
           then: (resolve: (val: unknown) => unknown) =>
             Promise.resolve({ data: null, error: null }).then(resolve),

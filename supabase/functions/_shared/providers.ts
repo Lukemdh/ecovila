@@ -32,7 +32,36 @@ export function sendSms(payload: SmsPayload, options: ProviderOptions = {}) {
     headers: {
       Accept: 'application/json',
     },
+  }).then((body) => {
+    const failure = smsBodyFailure(body);
+    if (failure) {
+      throw new Error(`SMS provider rejected the message: ${failure}`);
+    }
+    return body;
   });
+}
+
+/**
+ * Some gateways answer HTTP 200 with the failure in the body. Treat only an
+ * explicit error marker as a failure — `success`/`ok` false, an error-like
+ * `status`, a non-empty `error`/`errors` — so an unknown success shape is never
+ * misread as a failure (and resent). Returns the reason, or '' when it is fine.
+ */
+export function smsBodyFailure(body: unknown): string {
+  if (!body || typeof body !== 'object' || Array.isArray(body)) return '';
+  const record = body as Record<string, unknown>;
+  const status = typeof record.status === 'string' ? record.status.trim().toLowerCase() : '';
+  const hasError = Boolean(record.error) ||
+    (Array.isArray(record.errors) ? record.errors.length > 0 : Boolean(record.errors));
+
+  if (
+    record.success === false || record.ok === false ||
+    ['error', 'failed', 'fail', 'rejected'].includes(status) || hasError
+  ) {
+    return JSON.stringify(body).slice(0, 300);
+  }
+
+  return '';
 }
 
 function hasEmailRecipient(to: EmailPayload['to']): boolean {

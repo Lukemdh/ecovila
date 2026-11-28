@@ -1,5 +1,6 @@
 import { requiredEnv } from './env.ts';
 import { HttpError } from './http.ts';
+import type { SupabaseClient, SupabaseQueryResult } from './supabaseAdmin.ts';
 
 export const LOOKUP_CODE_TTL_MINUTES = 10;
 export const MANAGE_TOKEN_TTL_MINUTES = 30;
@@ -238,8 +239,10 @@ export function getClientIp(request: Request) {
     '';
 }
 
+// Today's date on the resort's calendar (Europe/Chisinau). UTC would still call
+// it "yesterday" until 02:00/03:00 local time, listing stays that already ended.
 export function todayIso(now = new Date()) {
-  return now.toISOString().slice(0, 10);
+  return currentBusinessDate(now);
 }
 
 function roomLabel(row: ReservationGroupRow) {
@@ -273,4 +276,61 @@ function currentBusinessDate(now: Date) {
 async function sha256Hex(value: string) {
   const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(value));
   return Array.from(new Uint8Array(digest), (byte) => byte.toString(16).padStart(2, '0')).join('');
+}
+
+type LookupAttemptRow = { id: string; attempts?: number | string | null };
+
+type LookupAttemptsTable = {
+  update(payload: unknown): {
+    eq(column: string, value: unknown): {
+      eq(column: string, value: unknown): {
+        select(columns: string): PromiseLike<SupabaseQueryResult<Array<{ id: string }>>>;
+      };
+    };
+  };
+  select(columns: string): {
+    eq(column: string, value: unknown): {
+      maybeSingle(): PromiseLike<SupabaseQueryResult<LookupAttemptRow | null>>;
+    };
+  };
+};
+
+/**
+ * Spends one verification attempt on a lookup code, or returns false once all
+ * LOOKUP_MAX_ATTEMPTS are used. Compare-and-swap on the counter: the update only
+ * lands while the row still holds the value just read, so every code comparison
+ * is backed by exactly one increment. The old read-compare-write let a burst of
+ * parallel guesses all see attempts = 0 and test far more than 5 codes.
+ */
+export async function claimVerificationAttempt(
+  client: SupabaseClient,
+  initial: LookupAttemptRow,
+  maxRaces = 5,
+): Promise<boolean> {
+  const codes = () => client.from('reservation_lookup_codes') as unknown as LookupAttemptsTable;
+  let current: LookupAttemptRow | null = initial;
+
+  for (let race = 0; current && race < maxRaces; race += 1) {
+    const attempts = Number(current.attempts || 0);
+    if (attempts >= LOOKUP_MAX_ATTEMPTS) return false;
+
+    const { data, error } = await codes()
+      .update({ attempts: attempts + 1 })
+      .eq('id', current.id)
+      .eq('attempts', attempts)
+      .select('id');
+
+    if (error) throw new Error(error.message);
+    if (data && data.length) return true;
+
+    // Another request spent an attempt in between: re-read and try again.
+    const { data: fresh, error: readError } = await codes()
+      .select('id, attempts')
+      .eq('id', current.id)
+      .maybeSingle();
+    if (readError) throw new Error(readError.message);
+    current = (fresh as LookupAttemptRow | null) ?? null;
+  }
+
+  return false;
 }

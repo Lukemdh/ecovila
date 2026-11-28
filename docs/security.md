@@ -401,3 +401,15 @@ through one reader that treats a non-2xx status, a non-object body, `ok: false` 
 with no errors. Failed attempts keep MAIB's answer as evidence. No new secrets, RLS,
 grants or endpoints. Guest-visible error text is unchanged; its existing exposure of
 MAIB's English admin message on `plata.html` is logged as B-57.
+
+## ADR-122 — OTP attempts claimed atomically; guest SMS failures recorded truthfully (2026-11-28; not deployed)
+Access-control relevant part: `reservation-lookup-verify` capped wrong guesses at 5 per lookup
+code by reading `attempts` and writing back `attempts + 1` after the comparison, so parallel
+requests all read the same value and one IP could test about 40 of the 10,000 codes per lookup
+(its rate limit), more with more IPs (B-59). `claimVerificationAttempt` now spends an attempt by
+compare-and-swap before the code is compared, so at most 5 comparisons can ever happen per code.
+The rest of ADR-122 is delivery integrity (no secret, RLS, grant or endpoint changes): cancellation
+and payment-confirmation messages whose SMS failed are recorded `failed` instead of `sent` and are
+retried, and an sms.md error inside an HTTP 200 body counts as a failure. The OTP lookup's "today"
+now uses the Chișinău date. S-12 (SMS provider URL-query PII) is unchanged and still open.
+

@@ -24,6 +24,13 @@ Deno.test('arrival reminders are held overnight and released at 10:00 Europe/Chi
   // Later in the day stays released so late bookings are still reminded.
   const afternoon = new Date('2026-07-01T15:30:00Z');
   assertEquals(shouldSendArrivalReminders(afternoon), true);
+
+  // 17:59 UTC == 20:59 EEST: last minute of the window.
+  assertEquals(shouldSendArrivalReminders(new Date('2026-07-01T17:59:00Z')), true);
+
+  // 18:00 UTC == 21:00 EEST and 20:30 UTC == 23:30 EEST: held again for the night.
+  assertEquals(shouldSendArrivalReminders(new Date('2026-07-01T18:00:00Z')), false);
+  assertEquals(shouldSendArrivalReminders(new Date('2026-07-01T20:30:00Z')), false);
 });
 
 Deno.test('arrival reminder target date is tomorrow in Europe/Chisinau time', () => {

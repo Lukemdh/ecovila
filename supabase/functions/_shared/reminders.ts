@@ -8,6 +8,14 @@ const BUSINESS_TIME_ZONE = 'Europe/Chisinau';
  */
 export const ARRIVAL_REMINDER_LOCAL_HOUR = 10;
 
+/**
+ * Local hour (Europe/Chisinau) from which arrival reminders are held again.
+ * Without it a booking made late in the evening for the next day got its "see
+ * you tomorrow" text at up to 23:59; such a guest just received the booking
+ * confirmation, which already carries the arrival details.
+ */
+export const ARRIVAL_REMINDER_END_LOCAL_HOUR = 21;
+
 type BusinessDateParts = {
   year: number;
   month: number;
@@ -36,14 +44,16 @@ export function businessDateParts(now: Date): BusinessDateParts {
 }
 
 /**
- * Arrival reminders are held until the local business hour reaches
- * ARRIVAL_REMINDER_LOCAL_HOUR so guests no longer receive them overnight.
+ * Arrival reminders go out between ARRIVAL_REMINDER_LOCAL_HOUR and
+ * ARRIVAL_REMINDER_END_LOCAL_HOUR local time, never overnight.
  */
 export function shouldSendArrivalReminders(
   now: Date,
   hour = ARRIVAL_REMINDER_LOCAL_HOUR,
+  endHour = ARRIVAL_REMINDER_END_LOCAL_HOUR,
 ): boolean {
-  return businessDateParts(now).hour >= hour;
+  const localHour = businessDateParts(now).hour;
+  return localHour >= hour && localHour < endHour;
 }
 
 /**

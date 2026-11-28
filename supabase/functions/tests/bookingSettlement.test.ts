@@ -1,4 +1,5 @@
 import { assertEquals } from 'std/assert';
+import { notificationEventsTable } from './notificationEventsStore.ts';
 import {
   notifyPaidReservations,
   type PaymentReservationRow,
@@ -94,23 +95,7 @@ function createSettlementStore() {
       }
 
       if (table === 'notification_events') {
-        return {
-          insert: (payload: Record<string, unknown>) => {
-            const duplicate = notificationEvents.some(
-              (row) =>
-                row.reservation_id === payload.reservation_id &&
-                row.event_type === payload.event_type,
-            );
-            if (duplicate) {
-              return builder(() => ({ data: null, error: { code: '23505' } }));
-            }
-            const id = crypto.randomUUID();
-            notificationEvents.push({ id, ...payload });
-            return builder(() => ({ data: { id }, error: null }));
-          },
-          update: (payload: Record<string, unknown>) =>
-            builder(() => ({ data: payload, error: null })),
-        };
+        return notificationEventsTable(notificationEvents);
       }
 
       if (table === 'reservation_manage_tokens') {
@@ -203,3 +188,69 @@ function restoreEnv(name: string, value: string | undefined) {
     Deno.env.set(name, value);
   }
 }
+
+Deno.test('a failed payment-confirmation SMS is retried instead of skipped as a duplicate', async () => {
+  const names = [
+    'ECOVILA_CRON_SECRET',
+    'SMSMD_API_TOKEN',
+    'SMSMD_FROM',
+    'SMSMD_API_URL',
+    'RESEND_API_KEY',
+    'RESEND_FROM_EMAIL',
+    'RESEND_API_URL',
+  ];
+  const previousEnv = Object.fromEntries(names.map((name) => [name, Deno.env.get(name)]));
+  const previousFetch = globalThis.fetch;
+
+  Deno.env.set('ECOVILA_CRON_SECRET', 'test-secret');
+  Deno.env.set('SMSMD_API_TOKEN', 'sms-token');
+  Deno.env.set('SMSMD_FROM', 'EcoVila');
+  Deno.env.set('SMSMD_API_URL', 'https://sms.test/send');
+  Deno.env.set('RESEND_API_KEY', 'resend-key');
+  Deno.env.set('RESEND_FROM_EMAIL', 'hello@ecovila.md');
+  Deno.env.set('RESEND_API_URL', 'https://email.test/send');
+
+  let smsCalls = 0;
+  let emailCalls = 0;
+  globalThis.fetch = ((input: string | URL | Request) => {
+    const url = String(input instanceof Request ? input.url : input);
+    if (url.startsWith('https://sms.test/')) {
+      smsCalls += 1;
+      // The provider is down for the first attempt only.
+      return Promise.resolve(
+        smsCalls === 1
+          ? new Response('{"error":"down"}', { status: 503 })
+          : new Response('{"id":"sms-ok"}', { status: 200 }),
+      );
+    }
+    emailCalls += 1;
+    return Promise.resolve(new Response('{"id":"email-ok"}', { status: 200 }));
+  }) as typeof fetch;
+
+  try {
+    const { client, notificationEvents } = createSettlementStore();
+    const group = [reservation(OWNER_ID, 3), reservation(SECOND_ID, 5)];
+
+    const first = await notifyPaidReservations(client as never, group, 'maib-callback');
+    assertEquals(first[0]?.sent, false);
+    const row = notificationEvents.find((event) => event.event_type === 'payment_confirmation');
+    assertEquals(row?.delivery_status, 'failed');
+
+    // A later settlement / the retry sweep sends it again — SMS only, because the
+    // email of the first attempt already reached the guest.
+    const second = await notifyPaidReservations(client as never, group, 'notification_retry');
+    assertEquals(second[0]?.sent, true);
+    assertEquals(row?.delivery_status, 'sent');
+    assertEquals(row?.attempt_count, 2);
+    assertEquals(smsCalls, 2);
+    assertEquals(emailCalls, 1);
+
+    // Once delivered it is a duplicate again.
+    const third = await notifyPaidReservations(client as never, group, 'maib-mia-status');
+    assertEquals(third[0]?.skipped_duplicate, true);
+    assertEquals(smsCalls, 2);
+  } finally {
+    globalThis.fetch = previousFetch;
+    for (const name of names) restoreEnv(name, previousEnv[name]);
+  }
+});

@@ -1615,12 +1615,29 @@
       parts.push('Restituirea nu s-a confirmat încă — sistemul o reîncearcă automat; verifică Finance.');
     }
 
-    const notified = (result?.notificationResults || []).some((item) => item?.sent);
-    if (!notified) {
-      parts.push('Clientul NU a putut fi anunțat automat — sună-l.');
+    const problem = describeGuestNotificationProblem(result?.notificationResults);
+    if (problem) {
+      parts.push(problem);
     }
 
     return parts.join(' ');
+  }
+
+  // '' when the guest was told; otherwise the staff-facing warning. Group
+  // members other than the notification owner come back as skipped duplicates,
+  // so only an explicit error (or a send given up after its retries) counts.
+  // `requireResult: false` treats "no per-guest results" as fine (the full
+  // cancellation 404s instead of answering with an empty list).
+  function describeGuestNotificationProblem(results, { requireResult = true } = {}) {
+    const list = Array.isArray(results) ? results.filter(Boolean) : [];
+    const failed = list.filter((item) => item.error || item.abandoned);
+    if (!failed.length && (list.length || !requireResult)) {
+      return '';
+    }
+    if (failed.some((item) => item.emailDelivered)) {
+      return 'SMS-ul către client NU a plecat (doar emailul) — sună-l.';
+    }
+    return 'Clientul NU a putut fi anunțat automat — sună-l.';
   }
 
   function moveTargetsFor(reservation) {
@@ -2172,15 +2189,22 @@
 
     // Best-effort: tell the guest their reservation was cancelled. The
     // cancellation already succeeded, so a failed notification must not undo it.
+    let notifyProblem = '';
     try {
-      await root.EcoVilaSupabase.notifyReservationCancellation(context.client, {
+      const notifyResult = await root.EcoVilaSupabase.notifyReservationCancellation(context.client, {
         bookingGroupId: reservation.booking_group_id,
         reservationId: reservation.id,
       });
+      // The function answers 200 even when the SMS provider failed; the per-guest
+      // results carry the failure.
+      notifyProblem = describeGuestNotificationProblem(notifyResult?.notificationResults, {
+        requireResult: false,
+      });
     } catch (notifyError) {
-      alert = alert
-        ? `${alert} Notificarea către client nu a putut fi trimisă.`
-        : 'Rezervarea a fost anulată, dar notificarea către client nu a putut fi trimisă.';
+      notifyProblem = 'Notificarea către client nu a putut fi trimisă — sună-l.';
+    }
+    if (notifyProblem) {
+      alert = alert ? `${alert} ${notifyProblem}` : `Rezervarea a fost anulată. ${notifyProblem}`;
     }
 
     context.setAlert?.(alert);

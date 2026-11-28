@@ -5,12 +5,12 @@
 // expiry cron released while the guest was mid-payment, then send the
 // confirmation notification and fire purchase tracking exactly once.
 import { getSiteUrl } from './env.ts';
-import { sendEmail, sendSms } from './providers.ts';
 import { buildManageTokenRow } from './reservationManage.ts';
 import {
   aggregateRoomLabel,
   bookingConfirmationSms,
   buildConfirmationEmail,
+  dispatchImmediateNotificationOnce,
   normalizeEmailLang,
   titleCaseName,
 } from './notifications.ts';
@@ -68,10 +68,6 @@ type CancellationTokenRow = {
   token?: string | null;
 };
 
-type NotificationEventRow = {
-  id: string;
-};
-
 type ReservationIdRow = {
   id: string;
 };
@@ -79,6 +75,7 @@ type ReservationIdRow = {
 type PaymentConfirmationDispatchResult = {
   sent: boolean;
   skipped_duplicate?: boolean;
+  abandoned?: boolean;
   error?: string;
 };
 
@@ -386,19 +383,7 @@ async function notifyBookingGroupConfirmationOnce(
   const paid = group.filter((reservation) => reservation.payment_status === 'paid');
   const groupForEmail = paid.length ? paid : settled;
 
-  let token = await findCancellationToken(client, ownerId);
-  if (!token) {
-    const { data, error } = await table<CancellationTokenRow>(client, 'cancellation_tokens')
-      .insert([{ reservation_id: ownerId, token: createSecureToken() }])
-      .select('reservation_id, token')
-      .single();
-
-    if (error) {
-      throw new Error(error.message);
-    }
-
-    token = data?.token || '';
-  }
+  const token = await ensureCancellationToken(client, ownerId);
 
   const dispatch = await dispatchPaymentConfirmationOnce(
     client,
@@ -431,6 +416,28 @@ async function loadBookingGroupReservations(
   return (data || []).map(withRoomFields);
 }
 
+async function ensureCancellationToken(client: SupabaseClient, reservationId: string) {
+  const existing = await findCancellationToken(client, reservationId);
+  if (existing) return existing;
+
+  const { data, error } = await table<CancellationTokenRow>(client, 'cancellation_tokens')
+    .insert([{ reservation_id: reservationId, token: createSecureToken() }])
+    .select('reservation_id, token')
+    .single();
+
+  if (error) {
+    throw new Error(error.message);
+  }
+
+  return data?.token || '';
+}
+
+// Claimed through the shared notification_events machinery (ADR-058 dedup on
+// the stable group owner). A failed SMS is recorded as 'failed' with its attempt
+// count, so a later settlement or the retry sweep in expire-cash-reservations
+// sends it again — before, the first failure was final: every re-run collided on
+// the unique (reservation_id, event_type) row and skipped. A crash between claim
+// and send leaves a 'reserved' row that turns retryable after 3 minutes.
 async function dispatchPaymentConfirmationOnce(
   client: SupabaseClient,
   owner: PaymentReservationRow,
@@ -439,80 +446,82 @@ async function dispatchPaymentConfirmationOnce(
   siteUrl: string,
   source: string,
 ): Promise<PaymentConfirmationDispatchResult> {
-  const now = new Date().toISOString();
-  const { data, error } = await table<NotificationEventRow>(client, 'notification_events')
-    .insert({
-      reservation_id: owner.id,
-      event_type: 'payment_confirmation',
-      provider: 'edge',
-      delivery_status: 'reserved',
-      attempt_count: 1,
-      attempted_at: now,
-      metadata: { source, booking_group_id: owner.booking_group_id },
-    })
-    .select('id')
-    .single();
-
-  if (error?.code === '23505') {
-    return { sent: false, skipped_duplicate: true };
-  }
-
-  if (error) {
-    throw new Error(error.message);
-  }
-  if (!data?.id) {
-    throw new Error('Notification event reservation did not return an id.');
-  }
-
-  const manageToken = await createManageTokenForNotification(client, owner.guest_phone);
-  const message = composePaymentConfirmation(
-    owner,
-    groupReservations,
-    cancellationToken,
-    siteUrl,
-    manageToken,
+  const outcome = await dispatchImmediateNotificationOnce(
+    client,
+    owner.id,
+    'payment_confirmation',
+    async () => {
+      // Minted only once the claim is won, so duplicate settlements mint nothing.
+      const manageToken = await createManageTokenForNotification(client, owner.guest_phone);
+      const message = composePaymentConfirmation(
+        owner,
+        groupReservations,
+        cancellationToken,
+        siteUrl,
+        manageToken,
+      );
+      return {
+        sms: { to: owner.guest_phone, message: message.sms },
+        email: {
+          to: owner.guest_email,
+          subject: message.subject,
+          html: message.html,
+          text: message.text,
+        },
+      };
+    },
+    { source, booking_group_id: owner.booking_group_id },
   );
-  const providerResponse: Record<string, unknown> = {};
-  const errors = [];
-
-  try {
-    providerResponse.sms = await sendSms({ to: owner.guest_phone, message: message.sms });
-  } catch (error) {
-    errors.push(`SMS: ${error instanceof Error ? error.message : 'failed'}`);
-  }
-
-  try {
-    providerResponse.email = await sendEmail({
-      to: owner.guest_email,
-      subject: message.subject,
-      html: message.html,
-      text: message.text,
-    });
-  } catch (error) {
-    errors.push(`Email: ${error instanceof Error ? error.message : 'failed'}`);
-  }
-
-  const smsSent = !errors.some((entry) => entry.startsWith('SMS:'));
-  const completedAt = new Date().toISOString();
-  const { error: updateError } = await table(client, 'notification_events')
-    .update({
-      delivery_status: smsSent ? 'sent' : 'failed',
-      sent_at: smsSent ? completedAt : null,
-      completed_at: completedAt,
-      last_error: errors.length ? errors.join(' | ') : null,
-      provider_response: providerResponse,
-    })
-    .eq('id', data.id);
-
-  if (updateError) {
-    throw new Error(updateError.message);
-  }
 
   return {
-    sent: smsSent,
-    skipped_duplicate: false,
-    error: errors.length ? errors.join(' | ') : undefined,
+    sent: outcome.sent,
+    // A concurrent settlement holding the claim already owns this message.
+    skipped_duplicate: outcome.skipped_duplicate || Boolean(outcome.retry_pending),
+    ...(outcome.abandoned ? { abandoned: true } : {}),
+    ...(outcome.error ? { error: outcome.error } : {}),
   };
+}
+
+/**
+ * Retry sweep entry point: resend a payment confirmation whose earlier attempt
+ * failed, recorded against `reservationId`. That id is kept as the dedup owner
+ * (it is the group owner the original send claimed, on either the card or the
+ * cash path), and the message lists the group's currently paid villas.
+ */
+export async function retryPaymentConfirmation(
+  client: SupabaseClient,
+  reservationId: string,
+  source = 'notification_retry',
+): Promise<PaymentConfirmationNotificationResult> {
+  const { data, error } = await table<RawPaymentReservationRow>(client, 'reservations')
+    .select(RESERVATION_COLUMNS)
+    .eq('id', reservationId)
+    .maybeSingle();
+
+  if (error) throw new Error(error.message);
+  if (!data) return { reservationId, sent: false, skipped_duplicate: false, error: 'not_found' };
+
+  const owner = withRoomFields(data);
+  const group = owner.booking_group_id
+    ? await loadBookingGroupReservations(client, owner.booking_group_id)
+    : [owner];
+  const paid = group.filter((row) => row.payment_status === 'paid');
+
+  // Nothing paid any more (cancelled/refunded since): there is nothing to confirm.
+  if (!paid.length) {
+    return { reservationId, sent: false, skipped_duplicate: false, error: 'not_paid' };
+  }
+
+  const token = await ensureCancellationToken(client, owner.id);
+  const dispatch = await dispatchPaymentConfirmationOnce(
+    client,
+    owner,
+    paid,
+    token,
+    getSiteUrl(),
+    source,
+  );
+  return { reservationId, ...dispatch };
 }
 
 async function createManageTokenForNotification(client: SupabaseClient, phone: string) {

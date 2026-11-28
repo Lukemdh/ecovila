@@ -301,7 +301,7 @@ Deno.test('composeBookingConfirmation keeps SMS inside one segment where possibl
       checkIn: '2026-09-16',
       expected:
         'Ваша бронь подтверждена: 16 сентября 2026 (13.00) - 18 сентября 2026 (10.00) Доступ на территорию: после 13.00. Ждём вас!',
-      maxLength: 140,
+      maxLength: 134, // two UCS-2 segments (67 chars each)
     },
     {
       language: 'en',
@@ -357,7 +357,7 @@ Deno.test('composeArrivalReminder sends short translated SMS without sender pref
       language: 'ru',
       expected:
         'Ждем вас завтра в EcoVila! Заезд и доступ на территорию с 13.00. Вопросы: 060120220',
-      maxLength: 140,
+      maxLength: 134, // two UCS-2 segments (67 chars each)
     },
   ];
 
@@ -477,7 +477,7 @@ Deno.test('composeCancellationConfirmation sends a localized cancellation SMS wi
       language: 'ru',
       expected:
         'Ваша бронь отменена: 20 сентября 2026 - 21 сентября 2026. Надеемся снова увидеть вас!',
-      maxLength: 140,
+      maxLength: 134, // two UCS-2 segments (67 chars each)
     },
     {
       language: 'en',

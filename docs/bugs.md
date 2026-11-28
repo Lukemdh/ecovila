@@ -52,6 +52,14 @@ High / Medium / Low.
 | B-55 | Failed add-guests difference refunds are retried with no staff alert, age bound or ordering | Medium | Open |
 | B-56 | `maib-refund` has no `payment.status === 'refunded'` preflight | Low | Open |
 | B-57 | `plata.html` shows a 5xx error's text (MAIB's English admin message) to the guest | Low | Open |
+| B-58 | Final cancellation SMS skipped after an earlier partial cancellation of the group's lowest villa | High | Fixed in code (ADR-122) — not deployed |
+| B-59 | OTP attempt cap (5) bypassable with parallel guesses | Medium | Fixed in code (ADR-122) — not deployed |
+| B-60 | Card/MIA payment-confirmation SMS that fails is never retried | Medium | Fixed in code (ADR-122) — not deployed |
+| B-61 | Cancellation notices recorded `sent` when the SMS (or both channels) failed; CRM shows no warning | Medium | Fixed in code (ADR-122) — not deployed |
+| B-62 | Cash-expiry SMS that fails is never retried | Low | Fixed in code (ADR-122) — not deployed |
+| B-63 | SMS provider error inside an HTTP 200 body counted as delivered | Low (unverified) | Fixed in code (ADR-122) — not deployed |
+| B-64 | Notification retry re-sends the email when only the SMS failed | Low | Fixed in code (ADR-122) — not deployed |
+| B-65 | Late-night arrival reminders, UTC "today" in the OTP lookup, wrong RU segment comments | Low | Fixed in code (ADR-122) — not deployed |
 
 ---
 
@@ -938,3 +946,70 @@ The ADR-119 `admin/` upload (SPA CRM login) is still pending on TopHost. The upc
 **Fix direction.** Show `t('payLink.errorText')` for any 5xx in `js/plata.js`, or map provider errors to a generic `HttpError` in the function. The frontend route needs a TopHost upload.
 
 **Status.** Open (found in ADR-121 review by Gemini; pre-existing).
+
+---
+
+### B-58 — Final cancellation SMS skipped after an earlier partial cancellation (High) — Fixed in code (ADR-122)
+
+**Cause.** `reservation-partial-cancel` and `reservation-cancel-notify` both record their message as `reservation_cancelled`, keyed on (reservation_id, event_type). The partial cancel records it on the lowest villa it cancelled. When staff later cancel the rest of the booking from the CRM, `reservation-cancel-notify` loaded every cancelled row of the group, so the same lowest villa became the owner again, the insert hit 23505 and the send was skipped as a duplicate.
+
+**Impact.** The guest was never told the booking was cancelled, nor about the refund; the CRM showed no warning.
+
+**Fix.** `reservation-cancel-notify` leaves out rows cancelled by an earlier partial cancellation (`cancellation_reason = PARTIAL_CANCELLATION_REASON`), so the owner and the email list are the villas cancelled now.
+
+---
+
+### B-59 — OTP attempt cap bypassable with parallel guesses (Medium) — Fixed in code (ADR-122)
+
+**Cause.** `reservation-lookup-verify` read `attempts`, compared the code, then wrote back `attempts + 1`. Parallel requests all read the same value, so the 5-attempt cap only held for sequential guesses: one IP could test ~40 codes per lookup (its rate limit), more with more IPs. A failed counter update was not checked either.
+
+**Fix.** `claimVerificationAttempt` (`_shared/reservationManage.ts`) spends an attempt by compare-and-swap BEFORE the code is compared; at most 5 comparisons can ever happen per code.
+
+---
+
+### B-60 — Card/MIA payment-confirmation SMS that fails is never retried (Medium) — Fixed in code (ADR-122)
+
+**Cause.** `bookingSettlement.dispatchPaymentConfirmationOnce` recorded a failed SMS as `failed`; every later settlement collided on the unique row and returned `skipped_duplicate`. A crash between the claim and the send left a `reserved` row forever.
+
+**Fix.** The confirmation now goes through the shared claim (failed / stale reserved rows are re-claimed, max 3 attempts), and the `expire-cash-reservations` cron retries failed rows (`_shared/notificationRetries.ts`).
+
+---
+
+### B-61 — Cancellation notices recorded `sent` when the SMS failed (Medium) — Fixed in code (ADR-122)
+
+**Cause.** `reservation-cancel`, `reservation-cancel-notify` and `reservation-partial-cancel` called `markNotificationEventSent` regardless of the provider outcomes. The CRM full cancel only warned on a thrown error, and the function answered 200, so staff saw success.
+
+**Fix.** All three use `dispatchImmediateNotificationOnce`: a failed SMS is recorded `failed` (with whether the email went out), and the CRM shows "Clientul NU a putut fi anunțat automat — sună-l" (or the SMS-only variant).
+
+---
+
+### B-62 — Cash-expiry SMS that fails is never retried (Low) — Fixed in code (ADR-122)
+
+**Cause.** `expire-cash-reservations` cancels the rows before sending, so the next run never selects them again and the retry logic of `dispatchScheduledNotificationOnce` never ran.
+
+**Fix.** The retry sweep resends `cash_expired` rows; a booking the settlement backstop reinstated is dropped instead of being told it was cancelled.
+
+---
+
+### B-63 — SMS provider error inside an HTTP 200 body counted as delivered (Low, unverified) — Fixed in code (ADR-122)
+
+**Cause.** `sendSms` treated any 2xx as success. Whether sms.md ever answers 200 with an error is unverified (no response sample in the repo).
+
+**Fix.** `smsBodyFailure` fails only on explicit markers (`success`/`ok` false, an error-like `status`, a non-empty `error`/`errors`), so unknown success shapes still pass.
+
+---
+
+### B-64 — Notification retry re-sends the email when only the SMS failed (Low) — Fixed in code (ADR-122)
+
+**Cause.** `dispatchScheduledNotificationOnce` resent the whole message on every retry.
+
+**Fix.** A failed attempt stores `provider_response.email_delivered`; the retry sends the SMS alone.
+
+---
+
+### B-65 — Late-night arrival reminders, UTC lookup date, RU segment comments (Low) — Fixed in code (ADR-122)
+
+**Cause.** (1) The arrival reminder gate was `hour >= 10` with no end, so a late booking for tomorrow was texted up to 23:59. (2) The OTP lookup's `todayIso` used UTC, listing stays that ended yesterday until 02:00/03:00 Chișinău. (3) Comments and tests treated "RU ≤ 140 chars" as one segment; a UCS-2 segment is 70 chars (67 when split), so RU texts are two segments.
+
+**Fix.** Reminders run 10:00–21:00 local; `todayIso` uses the Chișinău date; RU bounds are now ≤ 134 (two segments) with corrected comments.
+

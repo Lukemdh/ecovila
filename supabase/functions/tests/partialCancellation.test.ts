@@ -68,7 +68,7 @@ function nonGsm7(message: string) {
 }
 
 Deno.test('partial cancellation SMS stays in one segment and says the booking stands', () => {
-  const limits: Record<string, number> = { ro: 160, ru: 140, en: 160 };
+  const limits: Record<string, number> = { ro: 160, ru: 134, en: 160 }; // RU: two UCS-2 segments (67 chars each)
 
   for (let month = 1; month <= 12; month += 1) {
     const mm = String(month).padStart(2, '0');
@@ -256,7 +256,7 @@ Deno.test('the cancellation SMS keeps its closing line unless money was returned
     withheldCommission: 171,
     language: 'ru',
   });
-  assert(ru.length <= 140, `${ru.length} chars: ${ru}`);
+  assert(ru.length <= 134, `${ru.length} chars: ${ru}`);
 });
 
 Deno.test('scheduled cancellation notices never call pending money refunded', () => {
@@ -299,7 +299,7 @@ Deno.test('scheduled cancellation notices never call pending money refunded', ()
     });
     assert(sms.includes(`${smsLabels[language]}: 2 170 MDL`), sms);
     assert(sms.includes('28.08'), sms);
-    assert(sms.length <= (language === 'ru' ? 140 : 160), `${sms.length}: ${sms}`);
+    assert(sms.length <= (language === 'ru' ? 134 : 160), `${sms.length}: ${sms}`);
     if (language !== 'ru') {
       assertEquals(nonGsm7(sms), [], `${language} scheduled SMS leaves GSM-7: ${sms}`);
     }

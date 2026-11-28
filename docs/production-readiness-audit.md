@@ -206,7 +206,7 @@ accepted before public launch:
 
 | Area | Verdict | Evidence |
 |------|---------|----------|
-| Test suite | Green | `npm run test:node`: 544 tests, all passing; separate opt-in PGlite SQL suite: 16 scenarios, all passing. Concurrent Deno runs no longer collide (B-49). |
+| Test suite | Green | `npm run test:node`: 545 tests, all passing; `deno task test`: 261 tests, all passing; separate opt-in PGlite SQL suite: 16 scenarios, all passing. Concurrent Deno runs no longer collide (B-49). |
 | Payment integrity | Green locally | B-23/B-24/B-25 deployed; ADR-106/107 payment links live since 2026-08-27; their deploy record notes no payment link paid and no cross-type move billed with real money yet. B-54 (2026-11-25): two MIA refunds that MAIB refused with a 2xx error body were recorded as done; both guests are now paid, and the ADR-121 fix (fail-closed MAIB answers) is LIVE since 2026-11-26 |
 | Deno lint/type/format | Mostly clean | `deno lint` and `deno fmt --check` pass; `deno check` has five known `backfill-review-requests/index.ts` errors (B-48, open) |
 | Static local references | Green | Root, `/ru/`, `/en/`, booking, CRM, legal, and required assets are covered by tests |
@@ -218,6 +218,7 @@ accepted before public launch:
 | ADR-107 Daily repricing | Guarded / follow-up bugs open | Bound-link bookings cannot be repriced; B-34/B-35 document the older add-guests/uncollected-income defects |
 | CRM deletion/calendar operations | Green | B-22 fixed: double confirmation, MAIB refund-before-cancel coverage, and scroll-preserving rolling calendar |
 | Production content/assets | Partly ready | Root homepage is now live content; placeholder SVG photos remain fallback public imagery |
+| Guest notifications | Fixed locally, not deployed | ADR-122 (2026-11-28): B-58–B-65 from the SMS-flow review — a skipped final cancellation SMS, the OTP attempt race, unretried payment-confirmation / cash-expiry SMS, and cancellations recorded `sent` on failure — are fixed in code; redeploy and the CRM upload are pending |
 | Privacy/compliance | Blocked | S-12: SMS provider URL-query PII remains open and out of scope for SEO/tracking work |
 | Dependency audit | Incomplete | `npm audit` cannot run without a lockfile; Deno dependency is slightly behind latest |
 

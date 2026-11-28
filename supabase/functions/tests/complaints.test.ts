@@ -138,7 +138,7 @@ Deno.test('check-in welcome SMS is localized, links the complaints page, and sta
     guest_last_name: 'Pop',
   };
 
-  const limits: Record<string, number> = { ro: 160, ru: 140, en: 160 };
+  const limits: Record<string, number> = { ro: 160, ru: 134, en: 160 }; // RU: two UCS-2 segments (67 chars each)
   const messages = new Set<string>();
 
   for (const language of ['ro', 'ru', 'en']) {
